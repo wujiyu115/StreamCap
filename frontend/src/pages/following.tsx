@@ -64,6 +64,14 @@ function isCookieMissing(error: unknown): boolean {
 }
 
 /** 大数字缩写：1.2万 */
+/** 取关接口的最小输入：「全部关注」的行和「正在直播」的卡片都能提供 */
+interface UnfollowTarget {
+    sec_uid: string
+    nickname?: string
+    avatar?: string
+    unique_id?: string
+}
+
 function compact(count: number | null | undefined): string {
     if (count == null) return "-"
     if (count >= 10000) return `${(count / 10000).toFixed(1)}万`
@@ -194,7 +202,9 @@ function LiveRoomCard({
     onPlay,
     onFollow,
     followed,
-    following,
+    followPending,
+    onUnfollow,
+    unfollowing,
 }: {
     room: DouyinLiveRoom
     onMonitor: (room: DouyinLiveRoom) => void
@@ -203,7 +213,10 @@ function LiveRoomCard({
     onFollow?: (room: DouyinLiveRoom) => void
     /** 本次会话里刚点过、且后端回读确认已关注 */
     followed?: boolean
-    following?: boolean
+    followPending?: boolean
+    /** 传了才显示「取消关注」按钮（正在直播那批本来就已关注） */
+    onUnfollow?: (room: DouyinLiveRoom) => void
+    unfollowing?: boolean
 }) {
     const { t, tf } = useI18n()
     // 主播主页：推荐流/关注流都带 sec_uid；没有就退回直播间页（这里的 a 必须永远有 href）
@@ -274,15 +287,32 @@ function LiveRoomCard({
                                 size="sm"
                                 variant="outline"
                                 onClick={() => onFollow(room)}
-                                disabled={following || followed}
+                                disabled={followPending || followed}
                                 data-testid={`follow-${room.web_rid}`}
                             >
-                                {following ? (
+                                {followPending ? (
                                     <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
                                 ) : (
                                     <UserPlus className="mr-1 h-3.5 w-3.5" />
                                 )}
                                 {followed ? t("following.followed") : t("following.follow")}
+                            </Button>
+                        )}
+                        {onUnfollow && room.anchor.sec_uid && (
+                            <Button
+                                size="sm"
+                                variant="outline"
+                                className="text-muted-foreground hover:text-destructive"
+                                onClick={() => onUnfollow(room)}
+                                disabled={unfollowing}
+                                data-testid={`unfollow-room-${room.web_rid}`}
+                            >
+                                {unfollowing ? (
+                                    <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
+                                ) : (
+                                    <UserMinus className="mr-1 h-3.5 w-3.5" />
+                                )}
+                                {t("following.unfollow")}
                             </Button>
                         )}
                         <Button size="sm" variant="outline" asChild>
@@ -446,7 +476,8 @@ export default function FollowingPage() {
     // 取消关注：后端走创作者后台（常驻浏览器 + 回读校验），真的取关，不再是跳转。
     // 2026-11-24 实测：写接口必须真浏览器发、必须带页面自己那套 query，且 status_code
     // 为 0 也可能没生效——所以后端会回读对方主页按钮，前端只认 verified。
-    const askUnfollow = async (target: DouyinFollowingUser) => {
+    // 取关只要这三样：sec_uid 定位人、nickname/avatar 用来在创作者后台的关注列表里认出他
+    const askUnfollow = async (target: UnfollowTarget) => {
         const name = target.nickname || target.unique_id || target.sec_uid
         const ok = await confirmBox({
             description: tf("following.unfollowHint", { name }),
@@ -475,6 +506,14 @@ export default function FollowingPage() {
             })
         }
     }
+
+    // 正在直播的卡片也给人「取消关注」：卡片上只有 anchor，没有昵称/粉丝数那些字段
+    const askUnfollowRoom = (room: DouyinLiveRoom) =>
+        askUnfollow({
+            sec_uid: room.anchor.sec_uid,
+            nickname: room.anchor.nickname,
+            avatar: room.anchor.avatar,
+        })
 
     // 关注（推荐 tab）：后端在创作者后台的常驻浏览器里打开对方主页点「关注」并回读校验
     const askFollow = async (room: DouyinLiveRoom) => {
@@ -757,6 +796,9 @@ export default function FollowingPage() {
                                     room={room}
                                     onMonitor={openMonitor}
                                     onPlay={setPlayerRoom}
+                                    // 这批本来就是关注的人，给个就地取关的入口（要登录态）
+                                    onUnfollow={hasCookie ? askUnfollowRoom : undefined}
+                                    unfollowing={unfollowing.has(room.anchor.sec_uid)}
                                 />
                             ))}
                         </div>
@@ -818,7 +860,7 @@ export default function FollowingPage() {
                                     // 关注要登录态；没 Cookie 时不显示按钮（点了也只能报错）
                                     onFollow={hasCookie ? askFollow : undefined}
                                     followed={followed.has(room.anchor.sec_uid)}
-                                    following={followingPending.has(room.anchor.sec_uid)}
+                                    followPending={followingPending.has(room.anchor.sec_uid)}
                                 />
                             ))}
                         </div>

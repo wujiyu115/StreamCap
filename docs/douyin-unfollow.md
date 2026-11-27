@@ -201,6 +201,8 @@ GET  /aweme/v1/creator/relation/follower/list/          // 粉丝
 
 `app/core/platforms/douyin_write.py` + `POST /api/douyin/following/unfollow` + 关注页「取消关注」按钮。
 
+入口有两处（2026-11-27 起）：**「全部关注」每一行**的图标按钮，和**「正在直播」卡片**上的「取消关注」按钮（那批本来就是关注的人，就地取消不用切 tab；卡片只有 `anchor.sec_uid/nickname/avatar`，够 creator 侧认人）。「推荐直播」**不挂**取关按钮——那批多数还没关注，挂上容易误点。两个入口共用同一个 `askUnfollow`（前端入参最小化为 `{sec_uid, nickname?, avatar?}`），取关成功后 `removeQueries` 掉关注列表与直播列表缓存。
+
 ### 9.1 结构
 
 | 部件 | 干什么 |
