@@ -170,7 +170,6 @@ class VideoProcessor:
             progress_cb=progress_cb,
             stop_check=stop_check,
         )
-
         merged_segments = self.merge_segments(
             person_segments, self.merge_threshold_seconds, self.min_segment_seconds
         )
@@ -207,14 +206,30 @@ class VideoProcessor:
         if self.move_output_to_input and clip_paths:
             moved_paths = self._move_output_to_input(video_path)
 
-        # 一个片段都没切出来时绝不能删原视频：常规分支删了还能靠产物补，这里删了就什么都不剩
-        # （2026-11 复盘：11 月里有 59 条录制被这么清零——全片无正例 / CLIP 整段拒绝 /
-        #   用户中途停止都会让 clip_paths 为空，原视频却照删，几百 MB 到 2GB 的录制人间蒸发）
+        # 删除原视频分两种，前提都是 `delete_original_video` 打开：
+        # ① 切出了片段（哪怕只有一帧）→ 删，产物就是这段录制的全部意义；
+        # ② 整段看完一个人物区间都没有（`check_person` 全未命中）→ 也删，这类录制（坐着
+        #    打游戏/聊天、镜头里没人）开着人体识别也没有任何用处，留着白占盘——2026-12-05
+        #    「辣椒爱健身小号」5 个 30 分钟文件（1.9GB）就是这种。
+        # 不能删的边界：用户中途停止（采样不完整，判不出）与根本读不出帧（`saved=0`，
+        # 检测器压根没看过这段）——两种情况都当「没判定」处理，宁留不删。
+        # 也不删「命中了人但没切出片段」的：CLIP 整段拒绝、区间都短于 `min_segment_seconds`、
+        # `clip_video` 执行失败（产物为空但内容其实合格）——这些是「过滤/故障」，不是「没人」。
+        # （此前 `safe_remove_file` 是无条件的，2026-11 有 59 条录制被清零；现在按上面分档。）
+        scanned = saved > 0 and not stopped
         if self.delete_original_video:
             if clip_paths:
                 safe_remove_file(video_path)
+            elif not person_segments and scanned:
+                logger.info(
+                    f"全片未检测到符合条件的人物（采样 {saved} 帧，合并区间 0），删除原视频: {video_path}"
+                )
+                safe_remove_file(video_path)
             else:
-                logger.warning(f"识别未产出任何片段，保留原视频不删: {video_path}")
+                logger.warning(
+                    f"识别未产出任何片段（采样 {saved} 帧，原始区间 {len(person_segments)}，"
+                    f"停止={stopped}），保留原视频不删: {video_path}"
+                )
 
         if self._report is not None:
             self._report.finish_video(
