@@ -144,3 +144,98 @@ def test_in_window_does_not_stop_recording(monkeypatch):
     stopped, _ = _gate(monkeypatch, rec)
     assert stopped == []
 
+
+# ── 逐轮窗口守卫（check_all_live_status） ────────────────────────────
+# 录制中的任务原来被主循环整轮跳过，而抖音录制期间唯一的周期复查
+# recheck_live_status() 对 douyin/tiktok 直接 return —— 于是窗口只挡「开录」、
+# 挡不住「已经在录」。2026-12-05 生产：「辣椒爱健身小号」窗口 07:00~21:00，
+# 20:48 开录，主循环从 21:00 起一次都没调过窗口判断，一路录到 22:58 主播下播。
+
+
+class _FakeCoroutine:
+    """run_coro 的占位：只记录派发了哪条任务，不真正 await。"""
+
+    def __init__(self, rec):
+        self.rec = rec
+
+    def close(self):
+        pass
+
+
+def _run_round(monkeypatch, recs, active=None):
+    from helpers import make_manager, set_recordings
+    from app.core.recording.record_manager import GlobalRecordingState
+
+    mgr = make_manager({})
+    mgr.active_recorders = dict(active or {})
+    mgr._maybe_adjust_concurrency = lambda: None
+    mgr._auto_stop_stale_monitors = lambda cfg: None
+    stopped, dispatched = [], []
+    monkeypatch.setattr(mgr, "stop_recording", lambda r, manually_stopped=True: stopped.append(r.rec_id))
+    monkeypatch.setattr(mgr, "check_if_live", lambda r, priority=False: _FakeCoroutine(r))
+    mgr.services.run_coro = lambda coro: (dispatched.append(coro.rec.rec_id), coro.close())
+    previous = GlobalRecordingState.recordings
+    set_recordings(list(recs))
+    try:
+        asyncio.run(mgr.check_all_live_status())
+    finally:
+        set_recordings(previous)
+    return stopped, dispatched, mgr
+
+
+def _sched_rec(*, start, hours, recording=True, rec_id="rid-sched"):
+    from helpers import make_recording
+
+    rec = make_recording(rec_id=rec_id)
+    rec.scheduled_recording = True
+    rec.scheduled_start_time = start
+    rec.monitor_hours = hours
+    rec.is_recording = recording
+    return rec
+
+
+def test_round_guard_stops_recording_after_window(monkeypatch):
+    """窗口到期时任务正录着 → 本轮调度就地断开（不再等平台侧复查）。"""
+    from app.models.recording.recording_status_model import RecordingStatus
+
+    rec = _sched_rec(start=_hhmmss(3), hours="1")
+    stopped, dispatched, _ = _run_round(monkeypatch, [rec])
+    assert stopped == [rec.rec_id]
+    assert dispatched == [], "录制中的任务不该再发平台检测（省风控预算）"
+    assert rec.status_info == RecordingStatus.NOT_IN_SCHEDULED_CHECK
+    assert rec.is_live is False
+    assert rec.scheduled_time_range  # 守卫顺手把窗口刷新到卡片上
+
+
+def test_round_guard_stops_when_only_recorder_active(monkeypatch):
+    """is_recording 已翻 false 但 recorder 还在跑（收尾中）也算「正在录」。"""
+    rec = _sched_rec(start=_hhmmss(3), hours="1", recording=False)
+    stopped, _, _ = _run_round(monkeypatch, [rec], active={rec.rec_id: object()})
+    assert stopped == [rec.rec_id]
+
+
+def test_round_guard_keeps_recording_inside_window(monkeypatch):
+    rec = _sched_rec(start=_hhmmss(-1), hours="2")
+    stopped, dispatched, _ = _run_round(monkeypatch, [rec])
+    assert stopped == []
+    assert dispatched == []
+
+
+def test_round_guard_ignores_unscheduled_running_recording(monkeypatch):
+    """没配定时的录制任务照旧：不检测、更不该被窗口停掉。"""
+    from helpers import make_recording
+
+    rec = make_recording(rec_id="rid-no-sched")
+    rec.is_recording = True
+    stopped, dispatched, _ = _run_round(monkeypatch, [rec])
+    assert stopped == []
+    assert dispatched == []
+
+
+def test_round_guard_does_not_block_idle_tasks(monkeypatch):
+    """守卫不能影响正常轮询：窗口内、没在录的任务照常派发检测。"""
+    rec = _sched_rec(start=_hhmmss(-1), hours="2", recording=False)
+    stopped, dispatched, _ = _run_round(monkeypatch, [rec])
+    assert stopped == []
+    assert dispatched == [rec.rec_id]
+

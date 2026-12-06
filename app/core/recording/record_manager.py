@@ -587,7 +587,19 @@ class RecordingManager:
         base_interval = int(self.loop_time_seconds or 300)
         skipped_unsupported = 0
         for recording in self.recordings:
-            if not recording.monitor_status or recording.is_recording:
+            if not recording.monitor_status:
+                continue
+            if recording.is_recording or recording.rec_id in self.active_recorders:
+                # 录制中的任务本轮不做平台检测（多打一个请求只烧风控预算），但定时窗口
+                # 到期必须在这里断开：抖音录制期间唯一的周期复查 recheck_live_status()
+                # 对 douyin/tiktok 直接跳过，主循环又整体跳过录制中任务，
+                # `_check_if_live_impl` 顶部的窗口判断就永远没人调——窗口只能挡住
+                # 「开录」，挡不住「已经在录」（2026-12-05「辣椒爱健身小号」07:00~21:00，
+                # 20:48 开录一路录到 22:58 主播下播）。
+                # 守卫是纯本地时间计算（get_scheduled_time_range + 字符串比较），
+                # 零平台请求。
+                if recording.scheduled_recording:
+                    await self._enforce_scheduled_window(recording)
                 continue
             if recording.unsupported:
                 skipped_unsupported += 1
@@ -817,31 +829,46 @@ class RecordingManager:
         finally:
             recording.check_in_flight = False
 
+    async def _enforce_scheduled_window(self, recording: Recording) -> bool:
+        """定时窗口守卫：不在窗口内就停录/跳过检测，返回 True 表示「已按不在窗口内处理」。
+
+        两个调用点缺一不可：
+        - `_check_if_live_impl` 开头：本轮真要检测时先过窗口（挡住「窗口外开录」）；
+        - `check_all_live_status` 的逐轮守卫：录制中的任务被主循环跳过、平台侧也不会再
+          复查（douyin/tiktok 的 recheck_live_status 直接 return），只有这里能按时断开，
+          否则窗口只限制「什么时候开始录」，不限制「录到什么时候」。
+        """
+        if not recording.scheduled_recording:
+            return False
+        scheduled_time_range_list = await self.get_scheduled_time_range(
+            recording.scheduled_start_time, recording.monitor_hours
+        )
+        recording.scheduled_time_range = scheduled_time_range_list
+        if self.is_in_scheduled_window(scheduled_time_range_list):
+            return False
+
+        recording.is_live = False
+        recording.is_checking = False
+        if recording.is_recording or recording.rec_id in self.active_recorders:
+            logger.info(f"Out of scheduled check range, stopping recording: {recording.url}")
+            self.stop_recording(recording, manually_stopped=True)
+        else:
+            logger.info(
+                f"Skip Detection: {recording.url} not in scheduled check range {scheduled_time_range_list}"
+            )
+        # stop_recording 会把 status_info 写成 NOT_RECORDING，最后再压回「不在时间段」
+        recording.status_info = RecordingStatus.NOT_IN_SCHEDULED_CHECK
+        self.services.broadcast_card_update(recording)
+        return True
+
     async def _check_if_live_impl(self, recording: Recording, priority: bool = False):
         recording.manually_stopped = False
 
         # 定时窗口必须先于 `is_recording` 的那两个早退判断：窗口到期时任务正录着，
         # 早退在前就永远走不到窗口判断，录制会一直录到主播下播（2026-11-25 生产踩到：
         # 用户 23:38 给「兔子」配了 07:00~20:00，它在 23:07 就开录，到点照样录）。
-        if recording.scheduled_recording:
-            scheduled_time_range_list = await self.get_scheduled_time_range(
-                recording.scheduled_start_time, recording.monitor_hours
-            )
-            recording.scheduled_time_range = scheduled_time_range_list
-            if not self.is_in_scheduled_window(scheduled_time_range_list):
-                recording.is_live = False
-                recording.is_checking = False
-                if recording.is_recording or recording.rec_id in self.active_recorders:
-                    logger.info(f"Out of scheduled check range, stopping recording: {recording.url}")
-                    self.stop_recording(recording, manually_stopped=True)
-                else:
-                    logger.info(
-                        f"Skip Detection: {recording.url} not in scheduled check range {scheduled_time_range_list}"
-                    )
-                # stop_recording 会把 status_info 写成 NOT_RECORDING，最后再压回「不在时间段」
-                recording.status_info = RecordingStatus.NOT_IN_SCHEDULED_CHECK
-                self.services.broadcast_card_update(recording)
-                return
+        if await self._enforce_scheduled_window(recording):
+            return
 
         if recording.is_recording or recording.stopping_in_progress:
             logger.debug(f"Skip check_if_live because recording is busy: {recording.url}")
