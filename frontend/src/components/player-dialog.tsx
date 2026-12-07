@@ -23,7 +23,7 @@ interface PlayerDialogProps {
 /** 媒体预览弹窗（Frostcast 布局）：
  * - 工具栏悬浮在视频顶部（渐变黑底，不占布局、避开原生 controls）
  * - 可折叠：收起后只留展开小按钮
- * - 全屏按钮：整个舞台进 Fullscreen API，工具栏仍可操作
+ * - 全屏按钮：整个预览弹窗进 Fullscreen API，工具栏和提示仍可见
  * - 强制横屏：竖屏视频 CSS 旋转 90°；全屏内尝试系统 orientation lock
  * - ←/→ 键切换上一个/下一个，Esc 关闭 */
 export function PlayerDialog({
@@ -40,10 +40,12 @@ export function PlayerDialog({
 }: PlayerDialogProps) {
     const { t } = useI18n()
     const videoRef = useRef<HTMLVideoElement | null>(null)
+    const overlayRef = useRef<HTMLDivElement | null>(null)
     const stageRef = useRef<HTMLDivElement | null>(null)
     const [rotate, setRotate] = useState(false)
     const [barOpen, setBarOpen] = useState(true)
     const [isFullscreen, setIsFullscreen] = useState(false)
+    const barRef = useRef<HTMLDivElement | null>(null)
 
     // 键盘导航与 Esc 关闭
     useEffect(() => {
@@ -64,6 +66,51 @@ export function PlayerDialog({
         document.addEventListener("fullscreenchange", onFs)
         return () => document.removeEventListener("fullscreenchange", onFs)
     }, [])
+
+    // 预览期间全局提示要避开悬浮工具栏（按钮、标题都在那儿，贴顶会盖住）：
+    // 把工具栏的真实占位写成 CSS 变量，由 index.css 里 toaster 的规则消费。
+    // 正常模式按工具栏底部下移；横屏旋转后工具栏竖在侧边，改成让出那一条。
+    useEffect(() => {
+        const root = document.documentElement
+        const update = () => {
+            const bar = barRef.current
+            if (!bar) return
+            const rect = bar.getBoundingClientRect()
+            const gap = 8
+            const barOnRight = rect.left + rect.width / 2 > window.innerWidth / 2
+            root.style.setProperty(
+                "--preview-toast-top",
+                `${Math.round(Math.max(16, rect.bottom + gap))}px`,
+            )
+            root.style.setProperty(
+                "--preview-toast-left",
+                `${Math.round(Math.max(16, barOnRight ? 16 : rect.right + gap))}px`,
+            )
+            root.style.setProperty(
+                "--preview-toast-right",
+                `${Math.round(Math.max(16, barOnRight ? window.innerWidth - rect.left + gap : 16))}px`,
+            )
+            root.dataset.previewToasts = rotate ? "rot" : "top"
+        }
+        update()
+        // 载体高度一变（视频加载完、折叠/展开、全屏、旋屏）工具栏的视口占位就会变，
+        // 所以舞台和工具栏都要监听——只盯工具栏会漏掉「视频加载后舞台从矮变高」这种位置偏移
+        const observer = new ResizeObserver(update)
+        for (const el of [barRef.current, stageRef.current]) {
+            if (el) observer.observe(el)
+        }
+        window.addEventListener("resize", update)
+        document.addEventListener("fullscreenchange", update)
+        return () => {
+            observer.disconnect()
+            window.removeEventListener("resize", update)
+            document.removeEventListener("fullscreenchange", update)
+            delete root.dataset.previewToasts
+            for (const name of ["--preview-toast-top", "--preview-toast-left", "--preview-toast-right"]) {
+                root.style.removeProperty(name)
+            }
+        }
+    }, [rotate])
 
     // 播放器打开期间锁页级滚动：overlay 是 main 的 DOM 后代，滚轮/触摸会链式滚到 main
     // （移动端 main 因底部导航预留的 padding-bottom 而可滚，背景页面会被顶走；原版锁 body 同理）
@@ -146,8 +193,8 @@ export function PlayerDialog({
         try {
             if (document.fullscreenElement) {
                 await document.exitFullscreen()
-            } else if (stageRef.current) {
-                await stageRef.current.requestFullscreen()
+            } else if (overlayRef.current) {
+                await overlayRef.current.requestFullscreen()
             }
         } catch {
             /* 浏览器限制（如非用户手势）时静默 */
@@ -187,6 +234,8 @@ export function PlayerDialog({
 
     return (
         <div
+            ref={overlayRef}
+            data-fullscreen-toasts
             className="player-overlay fixed inset-0 z-50 grid place-items-center bg-black/90 p-2 backdrop-blur-sm sm:p-6"
             role="dialog"
             aria-modal="true"
@@ -194,8 +243,7 @@ export function PlayerDialog({
                 if (e.target === e.currentTarget) onClose()
             }}
         >
-            {/* 舞台：全屏与旋转都作用于它（工具栏随之）。
-                桌面为居中卡片；移动端（<sm）由 CSS 改为全屏沉浸布局 */}
+            {/* 横屏旋转只作用于舞台，提示仍按视口定位。 */}
             <div
                 ref={stageRef}
                 className={`player-stage relative w-full max-w-4xl overflow-hidden rounded-lg border border-white/10 bg-black shadow-2xl ${
@@ -221,6 +269,7 @@ export function PlayerDialog({
 
                 {/* 悬浮工具栏：顶部渐变，收起后只留展开按钮（player-stagebar 供安全区 CSS 用） */}
                 <div
+                    ref={barRef}
                     className={
                         barOpen
                             ? "player-stagebar absolute inset-x-0 top-0 z-10 flex items-center gap-2 bg-gradient-to-b from-black/70 to-transparent p-3"

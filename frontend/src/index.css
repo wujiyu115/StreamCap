@@ -151,6 +151,10 @@ body {
 }
 
 /* 全屏：舞台铺满屏幕（含悬浮工具栏） */
+.player-overlay:fullscreen {
+    padding: 0;
+}
+:where(.player-overlay:fullscreen) > .player-stage,
 .player-stage:fullscreen {
     width: 100vw;
     height: 100vh;
@@ -161,6 +165,7 @@ body {
     box-shadow: none;
     justify-content: center;
 }
+:where(.player-overlay:fullscreen) > .player-stage .player-media,
 .player-stage:fullscreen .player-media {
     max-height: none;
     flex: 1;
@@ -174,6 +179,28 @@ body {
     height: 100vh;
     border-radius: 0;
     background: #000;
+}
+
+/* 预览期间的全局提示：默认贴顶会盖住悬浮工具栏（标题、上一条/删除/全屏都在那儿），
+   所以 PlayerDialog 把工具栏真实占位写成 --preview-toast-*，这里让提示落在按钮下方。
+   sonner 自带的定位规则全是 :where()（特异性 0），普通规则就能赢，不需要 !important。 */
+html[data-preview-toasts='top'] [data-sonner-toaster][data-y-position='top'] {
+    top: var(--preview-toast-top, 1rem);
+}
+/* 强制横屏后工具栏竖在侧边，顶部下移没用，改成让出工具栏所在的那一条 */
+html[data-preview-toasts='rot'] [data-sonner-toaster][data-y-position='top'] {
+    top: max(1rem, env(safe-area-inset-top));
+    left: var(--preview-toast-left, 1rem);
+    right: var(--preview-toast-right, 1rem);
+    width: auto;
+    transform: none;
+}
+html[data-preview-toasts='rot'] [data-sonner-toaster][data-y-position='top'] [data-sonner-toast] {
+    left: 0;
+    right: 0;
+    width: auto;
+    max-width: 356px;
+    margin-inline: auto;
 }
 
 /* 强制横屏（原版 center 法，top-left 版）：舞台 fixed 到左上角，
