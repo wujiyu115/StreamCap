@@ -27,7 +27,7 @@ import {
 import { Switch } from "@/components/ui/switch"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { formatDate, formatDateTime, translateError, useI18n, type LangCode } from "@/i18n"
-import { toast } from "sonner"
+import { toast } from "@/lib/toast"
 
 export default function SettingsPage() {
     const { t } = useI18n()

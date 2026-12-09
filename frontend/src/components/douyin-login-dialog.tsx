@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Loader2, QrCode, RefreshCw, ShieldAlert } from "lucide-react"
 import { useCallback, useEffect, useRef, useState } from "react"
-import { toast } from "sonner"
+import { toast } from "@/lib/toast"
 import { douyinApi } from "@/api"
 import type { DouyinLoginState, DouyinLoginStateName } from "@/api/types"
 import { Button } from "@/components/ui/button"

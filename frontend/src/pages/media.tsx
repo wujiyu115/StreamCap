@@ -38,7 +38,7 @@ import { PoseTaskPanel } from "@/components/pose-task-panel"
 import { useVideoMeta } from "@/hooks/use-video-meta"
 import { useI18n , translateError } from "@/i18n"
 import { useConfirm } from "@/components/confirm-dialog"
-import { toast } from "sonner"
+import { toast } from "@/lib/toast"
 import { useSearchParams } from "react-router-dom"
 
 export default function MediaPage() {
@@ -374,7 +374,8 @@ export default function MediaPage() {
                         {tf("media.stats", { files: stats.video_files, size: stats.total_size })}
                     </Badge>
                 )}
-                <div className="ml-auto flex items-center gap-1.5">
+                {/* 手机上按钮放不进一行，整组换行排成多行 */}
+                <div className="ml-auto flex flex-wrap items-center justify-end gap-1.5">
                     <Input
                         placeholder={t("media.searchDir")}
                         value={search}

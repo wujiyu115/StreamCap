@@ -40,7 +40,7 @@ import {
 } from "@/components/ui/table"
 import { displayDuration, formatDuration, formatTimestamp, StatusBadge, stateLabelKey } from "@/components/status"
 import { translateError, useI18n } from "@/i18n"
-import { toast } from "sonner"
+import { toast } from "@/lib/toast"
 import { CopyIdButton } from "@/components/copy-id-button"
 import { StreamerProfileButton } from "@/components/streamer-profile-button"
 import { RecordingDialog } from "@/components/recording-dialog"

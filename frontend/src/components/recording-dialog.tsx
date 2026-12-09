@@ -30,7 +30,7 @@ import {
     hoursFromRange,
     parseClock,
 } from "@/lib/schedule"
-import { toast } from "sonner"
+import { toast } from "@/lib/toast"
 
 const VIDEO_FORMATS = ["TS", "MP4", "FLV", "MKV", "MOV", "NUT"]
 const AUDIO_FORMATS = ["WAV", "MP3", "WMA", "M4A", "AAC"]

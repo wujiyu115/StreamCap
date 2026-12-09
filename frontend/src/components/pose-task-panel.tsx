@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { Progress } from "@/components/ui/progress"
 import { useI18n, translateError } from "@/i18n"
-import { toast } from "sonner"
+import { toast } from "@/lib/toast"
 
 const STATUS_KEY: Record<string, string> = {
     running: "pose.statusRunning",

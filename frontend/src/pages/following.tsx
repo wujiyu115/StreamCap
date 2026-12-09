@@ -37,7 +37,7 @@ import {
 import { Skeleton } from "@/components/ui/skeleton"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { formatDate, translateError, useI18n } from "@/i18n"
-import { toast } from "sonner"
+import { toast } from "@/lib/toast"
 
 const PAGE_SIZES = [20, 50, 100]
 

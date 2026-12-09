@@ -4,7 +4,7 @@ import { systemApi } from "@/api"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { useI18n } from "@/i18n"
-import { toast } from "sonner"
+import { toast } from "@/lib/toast"
 
 export default function AboutPage() {
     const { t, tf } = useI18n()

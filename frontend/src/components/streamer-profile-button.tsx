@@ -3,7 +3,7 @@ import { useState } from "react"
 import { recordingsApi } from "@/api"
 import { Button } from "@/components/ui/button"
 import { translateError, useI18n } from "@/i18n"
-import { toast } from "sonner"
+import { toast } from "@/lib/toast"
 
 /**
  * 「打开主播主页」小图标：抖音/B 站的主页地址要后端查一次（房间号 ≠ 主播号），
