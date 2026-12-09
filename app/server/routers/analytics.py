@@ -109,7 +109,7 @@ async def _recordings_dir_stats(root: str) -> dict:
 
 @router.get("/overview")
 async def get_overview(
-    days: int = Query(default=30, ge=1, le=365),
+    days: int = Query(default=30, ge=0, le=365),
     user: str = Depends(get_current_user),
     services=Depends(get_services),
 ):
@@ -117,6 +117,10 @@ async def get_overview(
     cfg = rm._monitor_config()
     now = time.time()
     today = date.today()
+    # days=0 是「全部」：从最早有数据的那天算起（对比窗口就是空数据，change_pct 为 None）
+    if days <= 0:
+        first = rm.analytics.first_date()
+        days = (today - date.fromisoformat(first)).days + 1 if first else 1
     start_day = today - timedelta(days=days - 1)
     start_str, end_str = start_day.isoformat(), today.isoformat()
     prev_start = (start_day - timedelta(days=days)).isoformat()
@@ -361,7 +365,9 @@ async def get_overview(
     disk = _disk_usage(save_root)
     dir_stats = await _recordings_dir_stats(save_root)
     window_bytes = sum(t["bytes"] for t in tasks_agg.values())
-    bytes_per_day = window_bytes / days if days else 0
+    # 磁盘估算说的是「近期日均」：统一看最近 30 天，别因为选了 365 天/全部就拿全期均值去算
+    recent = trend[-30:]
+    bytes_per_day = sum(d["bytes"] for d in recent) / len(recent) if recent else 0
     days_left_estimate = None
     if bytes_per_day > 0 and disk.get("free_bytes"):
         days_left_estimate = round(disk["free_bytes"] / bytes_per_day, 1)

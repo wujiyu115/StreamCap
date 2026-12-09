@@ -229,3 +229,22 @@ def test_auto_stopped_list_latest_first_with_reason_and_reenabled(overview):
     assert data[1]["re_enabled"] is True
     assert data[2]["re_enabled"] is False
     assert all("rid-clean" != r["rec_id"] for r in data), "没有被自动停过的任务不出现"
+
+
+def test_days_zero_covers_all_history(overview):
+    """days=0 是「全部」：从最早数据那天算起，而不是 30 天窗口。"""
+    store, recordings, call = overview
+    recordings.append(make_recording(rec_id="rid-1"))
+    old_ts = time.time() - 60 * 86400
+
+    store.record_session("rid-1", old_ts)
+    store.record_segment("rid-1", old_ts, 600.0, 1)
+
+    assert call(days=30)["summary"]["sessions"] == 0, "60 天前的那场不应落进 30 天窗口"
+    data = call(days=0)
+    assert data["summary"]["sessions"] == 1
+    assert len(data["trend"]) == data["days"]
+    assert data["days"] >= 61
+    # 没有数据的一天也要留在趋势里（补零），否则曲线会断
+    assert data["trend"][0]["sessions"] == 1
+    assert data["trend"][-1]["sessions"] == 0

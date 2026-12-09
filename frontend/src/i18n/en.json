@@ -661,6 +661,7 @@
     "analytics": {
         "title": "Analytics",
         "daysOption": "{n} days",
+        "daysAll": "All",
         "sessionsLabel": "Sessions",
         "durationLabel": "Total duration",
         "filesLabel": "Files",

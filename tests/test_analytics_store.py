@@ -284,3 +284,20 @@ def test_day_bucket_tolerates_missing_subbucket(tmp_path):
     store.flush()
     month = datetime.now().strftime("%Y-%m")
     json.load(open(os.path.join(str(tmp_path / "analytics"), f"analytics_{month}.json")))
+
+
+def test_first_date_spans_month_files(tmp_path):
+    """「全部」区间要从最早有条目的那天起算，跨月文件也要算进去。"""
+    store = make_store(tmp_path)
+    now = datetime.now()
+    this_month_start = now.replace(day=1, hour=0, minute=0, second=2, microsecond=0)
+    old_day = this_month_start - timedelta(days=1)
+    store.record_session("rid-A", this_month_start.timestamp())
+    store.record_session("rid-B", old_day.timestamp())
+    store.flush()
+
+    assert store.first_date() == old_day.date().isoformat()
+
+
+def test_first_date_none_without_data(tmp_path):
+    assert make_store(tmp_path).first_date() is None

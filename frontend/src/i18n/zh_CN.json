@@ -661,6 +661,7 @@
     "analytics": {
         "title": "录制分析",
         "daysOption": "{n} 天",
+        "daysAll": "全部",
         "sessionsLabel": "录制场次",
         "durationLabel": "录制总时长",
         "filesLabel": "产出文件",

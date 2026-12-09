@@ -338,6 +338,27 @@ class AnalyticsStore:
             self._ensure_loaded()
             return {rid: _pad(list(hours), HOURS_BUCKET_COUNT) for rid, hours in self._hours.items()}
 
+    def first_date(self) -> str | None:
+        """最早有日聚合数据的日期（「全部」区间用）；一点数据都没有返回 None。"""
+        with self._lock:
+            self._ensure_loaded()
+            dates = list(self._daily)
+            try:
+                for name in os.listdir(self.analytics_dir):
+                    if not (name.startswith("analytics_") and name.endswith(".json")):
+                        continue
+                    month = name[len("analytics_") : -len(".json")]
+                    if month == self._month:
+                        continue  # 驻留月已经在 _daily 里
+                    try:
+                        with open(self._month_path(month), encoding="utf-8") as f:
+                            dates.extend(json.load(f).get("daily", {}))
+                    except (FileNotFoundError, json.JSONDecodeError, OSError):
+                        continue
+            except OSError:
+                pass
+            return min(dates) if dates else None
+
     @staticmethod
     def _iter_dates(start_date: str, end_date: str):
         """按天枚举日期字符串（含首尾），用于推导涉及的月份。"""

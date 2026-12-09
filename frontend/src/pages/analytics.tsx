@@ -21,7 +21,8 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { useI18n } from "@/i18n"
 import type { AnalyticsOverview } from "@/api/types"
 
-const DAY_OPTIONS = [7, 30, 90]
+/** 时间范围选项；0 = 全部（后端从最早一条数据起算） */
+const DAY_OPTIONS = [7, 30, 365, 0]
 
 function fmtDuration(seconds: number): string {
     const h = Math.floor(seconds / 3600)
@@ -212,6 +213,10 @@ export default function AnalyticsPage() {
     const maxTrend = Math.max(...trend.map(trendValue), 1)
     const maxHistogram = Math.max(...histogram, 1)
     const changePct = summary.sessions_change_pct
+    // 365 天/全部 一定跨年，只写 MM/DD 会出现「12/10 → 12/09」这种看不出跨度的轴标签
+    const trendCrossYear = trend.length > 0 && trend[0].date.slice(0, 4) !== trend[trend.length - 1].date.slice(0, 4)
+    const trendDateLabel = (d: string) =>
+        trendCrossYear ? d.slice(2).replace(/-/g, "/") : fmtDateShort(d)
     const failureTotal = FAILURE_REASONS.reduce((sum, r) => sum + failure_reasons[r], 0)
     const poseSaved = pose.deleted_bytes - pose.output_bytes
 
@@ -229,7 +234,9 @@ export default function AnalyticsPage() {
                             }`}
                             onClick={() => setDays(d)}
                         >
-                            {t("analytics.daysOption").replace("{n}", String(d))}
+                            {d === 0
+                                ? t("analytics.daysAll")
+                                : t("analytics.daysOption").replace("{n}", String(d))}
                         </button>
                     ))}
                 </div>
@@ -421,15 +428,19 @@ export default function AnalyticsPage() {
                         </div>
                     </CardHeader>
                     <CardContent>
+                        {/* 点数多时（365/全部）不能留 2px 间隙：手机上光间隙就比容器宽，柱子会全被压成 0 宽 */}
                         {trend.length === 0 || summary.sessions + summary.sessions_prev === 0 ? (
                             <div className="py-6 text-center text-sm text-muted-foreground">{t("analytics.noData")}</div>
                         ) : (
-                            <div className="flex h-28 items-end gap-[2px]" title={t("analytics.trendHint")}>
+                            <div
+                                className={`flex h-28 items-end ${trend.length > 120 ? "gap-0" : "gap-[2px]"}`}
+                                title={t("analytics.trendHint")}
+                            >
                                 {trend.map((d) => (
                                     <div
                                         key={d.date}
                                         className="group relative h-full flex-1"
-                                        title={`${fmtDateShort(d.date)}: ${d.sessions} · ${fmtDuration(d.seconds)} · ${fmtBytes(d.bytes)}`}
+                                        title={`${trendDateLabel(d.date)}: ${d.sessions} · ${fmtDuration(d.seconds)} · ${fmtBytes(d.bytes)}`}
                                     >
                                         <div
                                             className="absolute bottom-0 w-full rounded-t bg-primary/70 group-hover:bg-primary"
@@ -440,9 +451,9 @@ export default function AnalyticsPage() {
                             </div>
                         )}
                         <div className="mt-1 flex justify-between text-xs text-muted-foreground">
-                            <span>{trend.length ? fmtDateShort(trend[0].date) : ""}</span>
+                            <span>{trend.length ? trendDateLabel(trend[0].date) : ""}</span>
                             <span>{t(trendMetric === "bytes" ? "analytics.trendUnitBytes" : "analytics.trendUnit")}</span>
-                            <span>{trend.length ? fmtDateShort(trend[trend.length - 1].date) : ""}</span>
+                            <span>{trend.length ? trendDateLabel(trend[trend.length - 1].date) : ""}</span>
                         </div>
                     </CardContent>
                 </Card>
