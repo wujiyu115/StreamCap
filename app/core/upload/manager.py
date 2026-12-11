@@ -689,6 +689,8 @@ class UploadManager:
         - 部分缺失 → 缩成剩下的分P 继续投，message 里备注缺了几个
         - 全缺但目录还在 → 真被删了，直接判 failed（重试没意义）
         - 全缺且目录也没了 → 存储没挂上（NAS 掉线），放回 retrying 稍后再试，不烧额度
+        后两种根本没发请求，都是本地原因：判完把这单预扣的节奏门额度还回去，
+        同渠道下一单立刻就能投（否则要白等 N×间隔，看起来像「跳过没生效」）。
         """
         files = json.loads(row["files_json"])
         missing = [path for path in files if not os.path.exists(path)]
@@ -725,11 +727,36 @@ class UploadManager:
                         row["id"],
                     ),
                 )
+        if not remaining:
+            self._release_gate(row)
         logger.warning(
             f"上传任务 {row['id']} 有 {len(missing)}/{len(files)} 个文件不在磁盘上，"
             f"剩 {len(remaining)} 个：{names}"
         )
         return remaining
+
+    def _release_gate(self, row: dict) -> None:
+        """把领取时预扣的节奏门额度还回去（本地原因跳过的任务没发任何请求）。
+
+        归还的是**领取前**的值（`_next_job` 的候选行里带着），所以上一单真实的节奏
+        不会被破坏——能领到这单就说明上一个窗口早就过了。
+        """
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT INTO upload_channels"
+                "(provider,status,message,notified,updated_at,last_attempt_at,pacing_until,"
+                "last_attempt_files) VALUES(?, 'active', '', 0, ?, ?, ?, ?) "
+                "ON CONFLICT(provider) DO UPDATE SET last_attempt_at=excluded.last_attempt_at, "
+                "pacing_until=excluded.pacing_until, "
+                "last_attempt_files=excluded.last_attempt_files",
+                (
+                    row["provider"],
+                    datetime.now().isoformat(timespec="seconds"),
+                    float(row.get("channel_last_at") or 0),
+                    float(row.get("channel_pacing_until") or 0),
+                    int(row.get("channel_last_files") or 0),
+                ),
+            )
 
     def _fail_no_retry(self, row: dict, message: str, title: str) -> None:
         """投稿动作已发出但没有回执：一次判 failed，绝不自动重试。

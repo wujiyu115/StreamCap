@@ -1012,6 +1012,36 @@ def test_all_files_deleted_fails_fast_without_burning_retries(tmp_path):
     assert job["next_attempt_at"] == 0
     assert "deleted from disk" in job["message"]
 
+    # 没发出任何请求 = 没消耗投稿窗口：节奏门额度还回去，同渠道下一单立刻能投
+    channel = manager.list_channels()[0]
+    assert channel["pacing_until"] == 0
+    ok = tmp_path / "ok.mp4"
+    ok.write_bytes(b"video")
+    manager.enqueue_files([str(ok)], ["bilibili"])
+    assert manager._next_job() is not None, "文件被删的任务不该占掉下一个投稿窗口"
+
+
+def test_storage_unavailable_releases_pacing_too(tmp_path):
+    """存储掉线同属本地原因：任务留在队列里等，但不占下一个投稿窗口。"""
+    missing_dir = tmp_path / "nas-not-mounted"
+    manager = _mgr(tmp_path)
+    files = [str(missing_dir / "a.mp4")]
+    with sqlite3.connect(manager.db_path) as conn:
+        conn.execute(
+            "INSERT INTO upload_jobs (id, source_task_id, provider, status, files_json, title,"
+            " metadata_json, attempts, next_attempt_at, remote_id, message, created_at, updated_at)"
+            " VALUES ('job-x', 'task-x', 'bilibili', 'pending', ?, '标题', '{}', 0, 0, NULL, '',"
+            " '2026-10-29T00:00:00', '2026-10-29T00:00:00')",
+            (json.dumps(files),),
+        )
+    manager._process(manager._next_job())
+
+    assert manager.list_channels()[0]["pacing_until"] == 0
+    ok = tmp_path / "ok.mp4"
+    ok.write_bytes(b"video")
+    manager.enqueue_files([str(ok)], ["bilibili"])
+    assert manager._next_job() is not None
+
 
 def test_unmounted_storage_keeps_job_retrying(tmp_path):
     missing_dir = tmp_path / "nas-not-mounted"
