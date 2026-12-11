@@ -56,6 +56,7 @@ DEFAULTS: dict[str, Any] = {
     "min_segment_seconds": 30.0,
     "merge_clips": True,
     "delete_original_video": True,
+    "keep_original_when_empty": False,
     "move_output_to_input": True,
     "video_output_dir": "pose_output",
     "merged_suffix": "_merged",
@@ -91,6 +92,8 @@ class PoseParams:
     min_segment_seconds: float = 30.0
     merge_clips: bool = True
     delete_original_video: bool = True
+    # 跑完一轮没切出任何片段时要不要留原片：False（默认）= 删，True = 留
+    keep_original_when_empty: bool = False
     move_output_to_input: bool = True
     video_output_dir: str = "pose_output"
     merged_suffix: str = "_merged"

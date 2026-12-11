@@ -366,6 +366,8 @@
         "spaceThreshold": "磁盘空间阈值（GB）",
         "convertMp4": "录制结束转 MP4",
         "deleteOriginal": "处理后删除原视频",
+        "keepOriginalWhenEmpty": "没产出片段时保留原视频",
+        "keepOriginalWhenEmptyHint": "关掉（默认）时，识别跑完一段片段都没切出来（没人、区间太短、被服装过滤）就删掉原视频；打开则保留。切割失败/中途停止一律保留",
         "timeSubtitle": "生成时间字幕",
         "customScript": "执行自定义脚本",
         "customScriptCommand": "脚本命令",

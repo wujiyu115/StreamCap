@@ -366,6 +366,8 @@
         "spaceThreshold": "Disk space threshold (GB)",
         "convertMp4": "Convert to MP4 after recording",
         "deleteOriginal": "Delete original after processing",
+        "keepOriginalWhenEmpty": "Keep original when nothing was cut",
+        "keepOriginalWhenEmptyHint": "Off (default): delete the original when a run produced no clips (no person, segments too short, filtered out). On: keep it. Failed cuts and stopped runs are always kept",
         "timeSubtitle": "Generate time subtitles",
         "customScript": "Run custom script",
         "customScriptCommand": "Script command",

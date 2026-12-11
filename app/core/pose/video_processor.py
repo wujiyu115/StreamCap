@@ -90,9 +90,16 @@ class VideoProcessor:
         self.min_segment_seconds = float(params.min_segment_seconds)
         self.merge_clips = bool(params.merge_clips)
         self.delete_original_video = bool(params.delete_original_video)
+        # 没切出片段时要不要留原片：默认 False = 删（见 process_video_file 里的分档注释）
+        self.keep_original_when_empty = bool(
+            getattr(params, "keep_original_when_empty", False)
+        )
         self.move_output_to_input = bool(params.move_output_to_input)
         self.merged_suffix = params.merged_suffix or "_merged"
         self.decode_backend = params.decode_backend
+        # 切割是否真正失败过（ffmpeg 报错）。为空产物里的两种情形必须分清楚：
+        # 「区间被过滤/整段没人」是正常结论 → 可以删原片；「切失败了」是故障 → 删了就真没了
+        self._clip_failed = False
         # CLIP 服装分类闸门（默认关闭）。模型在第一帧需要分类时才惰性加载，
         # 全程没人体的视频不碰 CLIP。
         self.clip_filter_enabled = bool(params.clip_filter_enabled)
@@ -206,29 +213,32 @@ class VideoProcessor:
         if self.move_output_to_input and clip_paths:
             moved_paths = self._move_output_to_input(video_path)
 
-        # 删除原视频分两种，前提都是 `delete_original_video` 打开：
-        # ① 切出了片段（哪怕只有一帧）→ 删，产物就是这段录制的全部意义；
-        # ② 整段看完一个人物区间都没有（`check_person` 全未命中）→ 也删，这类录制（坐着
-        #    打游戏/聊天、镜头里没人）开着人体识别也没有任何用处，留着白占盘——2026-12-05
-        #    「辣椒爱健身小号」5 个 30 分钟文件（1.9GB）就是这种。
-        # 不能删的边界：用户中途停止（采样不完整，判不出）与根本读不出帧（`saved=0`，
-        # 检测器压根没看过这段）——两种情况都当「没判定」处理，宁留不删。
-        # 也不删「命中了人但没切出片段」的：CLIP 整段拒绝、区间都短于 `min_segment_seconds`、
-        # `clip_video` 执行失败（产物为空但内容其实合格）——这些是「过滤/故障」，不是「没人」。
-        # （此前 `safe_remove_file` 是无条件的，2026-11 有 59 条录制被清零；现在按上面分档。）
+        # 删除原视频的前提是 `delete_original_video` 打开 + 这段真被检测器扫过
+        # （`saved>0`、用户没中途停），然后：
+        # ① 切出了片段 → 删，产物就是这段录制的意义；
+        # ② 整段一个人物区间都没有（坐着打游戏/聊天、镜头里没人）→ 删，开着识别也没用；
+        # ③ 命中了人但区间都短于 `min_segment_seconds`、或 CLIP 整段拒绝 → 默认也删：跑完一轮
+        #    什么都没留下，留着白占盘（2026-12-10「臀线比发际线高」那个 30 分钟 404MB 文件）；
+        #    想留就打开 `keep_original_when_empty`（默认关）。
+        # ④ `clip_video` 执行失败（ffmpeg 报错）→ 留，那是故障不是结论，删了就真没了；
+        # 用户中途停止（采样不完整）与读不出帧（`saved=0`，检测器没看过这段）同理也留。
+        # （更早的版本 `safe_remove_file` 是无条件的，2026-11 有 59 条录制被清零。）
+        # （更早的版本 `safe_remove_file` 是无条件的，2026-11 有 59 条录制被清零。）
         scanned = saved > 0 and not stopped
         if self.delete_original_video:
             if clip_paths:
                 safe_remove_file(video_path)
-            elif not person_segments and scanned:
+            elif scanned and not self._clip_failed and not self.keep_original_when_empty:
                 logger.info(
-                    f"全片未检测到符合条件的人物（采样 {saved} 帧，合并区间 0），删除原视频: {video_path}"
+                    f"识别未产出任何片段（采样 {saved} 帧，原始区间 {len(person_segments)}，"
+                    f"合并区间 {len(merged_segments)}，CLIP={clip_verdict['verdict']}），删除原视频: {video_path}"
                 )
                 safe_remove_file(video_path)
             else:
                 logger.warning(
                     f"识别未产出任何片段（采样 {saved} 帧，原始区间 {len(person_segments)}，"
-                    f"停止={stopped}），保留原视频不删: {video_path}"
+                    f"停止={stopped}，切割失败={self._clip_failed}，"
+                    f"保留开关={self.keep_original_when_empty}），保留原视频: {video_path}"
                 )
 
         if self._report is not None:
@@ -531,6 +541,7 @@ class VideoProcessor:
 
     def clip_video(self, video_path, segments, video_format="mp4"):
         """根据人物区间切割视频。输出保持相对 media_root 的目录结构。"""
+        self._clip_failed = False
         if not segments:
             logger.info("没有检测到有效的人物区间，跳过视频切割")
             return []
@@ -577,6 +588,7 @@ class VideoProcessor:
                 )
                 clip_paths.append(output_path)
             except ffmpeg.Error as e:
+                self._clip_failed = True
                 logger.error(f"切割视频片段 {i + 1} 失败: {e.stderr.decode() if e.stderr else e}")
 
         if self.merge_clips and len(clip_paths) > 1:
@@ -646,9 +658,11 @@ class VideoProcessor:
                 .run(capture_stdout=True, capture_stderr=True, overwrite_output=True)
             )
         except ffmpeg.Error as e:
+            self._clip_failed = True
             logger.error(f"一次性切割合并失败: {e.stderr.decode() if e.stderr else e}")
             return []
         except Exception as e:
+            self._clip_failed = True
             logger.error(f"一次性切割合并时发生错误: {e}")
             return []
         finally:

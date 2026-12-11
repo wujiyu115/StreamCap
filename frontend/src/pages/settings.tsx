@@ -372,6 +372,12 @@ function PoseSettings() {
         { key: "min_segment_seconds", label: t("settings.minSegment"), type: "number" },
         { key: "merge_clips", label: t("settings.mergeClips"), type: "switch" },
         { key: "delete_original_video", label: t("settings.deleteOriginal"), type: "switch" },
+        {
+            key: "keep_original_when_empty",
+            label: t("settings.keepOriginalWhenEmpty"),
+            type: "switch",
+            hint: t("settings.keepOriginalWhenEmptyHint"),
+        },
         { key: "move_output_to_input", label: t("settings.moveToOriginal"), type: "switch" },
         { key: "video_output_dir", label: t("settings.outputDir"), type: "text" },
     ]

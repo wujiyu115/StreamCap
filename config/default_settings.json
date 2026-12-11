@@ -128,6 +128,7 @@
         "min_segment_seconds": 30.0,
         "merge_clips": true,
         "delete_original_video": true,
+        "keep_original_when_empty": false,
         "move_output_to_input": true,
         "video_output_dir": "pose_output",
         "merged_suffix": "_merged",
