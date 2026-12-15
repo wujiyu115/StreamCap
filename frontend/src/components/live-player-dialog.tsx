@@ -53,6 +53,10 @@ export function LivePlayerDialog({ room, onOpenChange }: LivePlayerDialogProps) 
     const [stageWidth, setStageWidth] = useState<number | null>(null)
     const [muted, setMuted] = useState(true)
     const [playing, setPlaying] = useState(false)
+    // 媒体就绪（有画面可看）：只有它管「加载中…」覆盖层。不能用 `playing`——
+    // 用户点暂停、直播流结束、移动端自动播放被拦都会让 `playing` 变 false，
+    // 覆盖层却跟着重新盖上「加载中…」（视频明明已经有画面/停了）
+    const [ready, setReady] = useState(false)
     const [failed, setFailed] = useState(false)
     const [isFullscreen, setIsFullscreen] = useState(false)
     // 列表接口给的直链播不起来时置 true：回落 `/live/stream`（那里能换到 h264 全画质/另一条线路）
@@ -120,6 +124,7 @@ export function LivePlayerDialog({ room, onOpenChange }: LivePlayerDialogProps) 
     useEffect(() => {
         setFailed(false)
         setPlaying(false)
+        setReady(false)
     }, [webRid, dataUpdatedAt])
 
     // 直链失败态只按房间复位：**不能跟着 dataUpdatedAt 复位**，否则「回落取流→重渲染→
@@ -156,8 +161,13 @@ export function LivePlayerDialog({ room, onOpenChange }: LivePlayerDialogProps) 
         let player: { destroy: () => void } | null = null
 
         const safePlay = () => video.play().catch(() => undefined)
-        const onPlaying = () => setPlaying(true)
+        const onPlaying = () => {
+            setPlaying(true)
+            setReady(true)
+        }
         const onPause = () => setPlaying(false)
+        // 首帧能放就算就绪：自动播放被拦（移动端）时也立刻收起转圈，让用户看到画面+播放键
+        const onCanPlay = () => setReady(true)
         // 地址过期/主播重开播 → 先回落取流接口；回落来的地址再出错才动用重取预算
         const onError = () => {
             if (cancelled) return
@@ -176,6 +186,7 @@ export function LivePlayerDialog({ room, onOpenChange }: LivePlayerDialogProps) 
 
         video.addEventListener("playing", onPlaying)
         video.addEventListener("pause", onPause)
+        video.addEventListener("canplay", onCanPlay)
         video.addEventListener("error", onError)
         video.addEventListener("loadedmetadata", syncStageWidth)
         video.addEventListener("resize", syncStageWidth)
@@ -215,6 +226,7 @@ export function LivePlayerDialog({ room, onOpenChange }: LivePlayerDialogProps) 
             cancelled = true
             video.removeEventListener("playing", onPlaying)
             video.removeEventListener("pause", onPause)
+            video.removeEventListener("canplay", onCanPlay)
             video.removeEventListener("error", onError)
             video.removeEventListener("loadedmetadata", syncStageWidth)
             video.removeEventListener("resize", syncStageWidth)
@@ -409,7 +421,7 @@ export function LivePlayerDialog({ room, onOpenChange }: LivePlayerDialogProps) 
                     onClick={hasSource ? togglePlay : undefined}
                 />
 
-                {(overlay === "loading" || (hasSource && !playing && !failed)) && (
+                {(overlay === "loading" || (hasSource && !ready && !failed)) && (
                     <div className="absolute inset-0 grid place-items-center bg-black/40 text-white">
                         <div className="flex items-center gap-2 text-sm">
                             <Loader2 className="h-4 w-4 animate-spin" />
