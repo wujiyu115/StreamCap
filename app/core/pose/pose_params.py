@@ -11,8 +11,8 @@ from pathlib import Path
 from typing import Any
 
 MODELS_DIR = Path(__file__).parent / "models"
-DEFAULT_DETECTION_MODEL = str(MODELS_DIR / "yolov8n.pt")
-DEFAULT_POSE_MODEL = str(MODELS_DIR / "yolov8n-pose.pt")
+DEFAULT_DETECTION_MODEL = str(MODELS_DIR / "yolov8n.onnx")
+DEFAULT_POSE_MODEL = str(MODELS_DIR / "yolov8n-pose.onnx")
 
 POSE_FILTER_OPTIONS = ("none", "standing", "sitting")
 DECODE_BACKEND_OPTIONS = ("auto", "pyav", "opencv")
@@ -126,6 +126,10 @@ class PoseParams:
                 POSE_FILTER_OPTIONS if key == "pose_filter" else DECODE_BACKEND_OPTIONS
             ):
                 value = default
+            if key in ("model_path", "pose_model_path") and value:
+                # 已排队的旧任务可能保存了内置 .pt 的绝对路径，不能替换自定义权重。
+                if Path(value).resolve() == Path(default).with_suffix(".pt").resolve():
+                    value = default
             # prompt 清空（UI 里删光）回退默认组，全空组会导致分类完全失真
             if key in ("clip_positive_prompts", "clip_negative_prompts") and not value:
                 value = list(default)

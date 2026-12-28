@@ -22,6 +22,8 @@ except ImportError:  # PyAV 为可选依赖，缺失时退回 OpenCV 精确 seek
     av = None
 
 from .clip_filter import (
+    CLIP_CACHE_DIR,
+    DOWNLOAD_HINT,
     ClipFilter,
     ClipReport,
     aggregate_verdict,
@@ -60,8 +62,8 @@ def safe_remove_file(file_path: str) -> bool:
             return False
         os.remove(file_path)
         return True
-    except Exception as e:
-        logger.error(f"删除文件失败: {file_path}, 错误: {e}")
+    except Exception:
+        logger.exception(f"删除文件失败: {file_path}")
         return False
 
 
@@ -97,49 +99,48 @@ class VideoProcessor:
         self.move_output_to_input = bool(params.move_output_to_input)
         self.merged_suffix = params.merged_suffix or "_merged"
         self.decode_backend = params.decode_backend
-        # 切割是否真正失败过（ffmpeg 报错）。为空产物里的两种情形必须分清楚：
-        # 「区间被过滤/整段没人」是正常结论 → 可以删原片；「切失败了」是故障 → 删了就真没了
-        self._clip_failed = False
         # CLIP 服装分类闸门（默认关闭）。模型在第一帧需要分类时才惰性加载，
         # 全程没人体的视频不碰 CLIP。
         self.clip_filter_enabled = bool(params.clip_filter_enabled)
         self.clip_sample_seconds = max(1.0, float(params.clip_sample_seconds))
         self.clip_min_positive_ratio = float(params.clip_min_positive_ratio)
         self._clip_filter: ClipFilter | None = None
-        self._clip_state = "pending"  # pending / ready / failed / off
+        self.clip_warning: str | None = None
         # 报告只在 task_runner 侧（clip_save_reports 开启时）传入 report_dir
         self._report = ClipReport(report_dir) if (report_dir and self.clip_filter_enabled) else None
 
     def _clip_gate_ready(self) -> bool:
-        """闸门可用性（惰性加载；加载失败后本任务内不再重试，按保留处理）。"""
-        if not self.clip_filter_enabled:
+        """缺权重时整个任务跳过分类，其他故障交给任务报告。"""
+        if not self.clip_filter_enabled or self.clip_warning:
             return False
-        if self._clip_state == "ready":
-            return True
-        if self._clip_state == "pending":
+        if self._clip_filter is None:
             filt = ClipFilter(
-                model_name=getattr(self.params, "clip_model_name", "ViT-B-32"),
+                model_name=getattr(self.params, "clip_model_name", "ViT-B-32-quickgelu"),
                 pretrained=getattr(self.params, "clip_pretrained", "openai"),
                 positive_prompts=getattr(self.params, "clip_positive_prompts", None),
                 negative_prompts=getattr(self.params, "clip_negative_prompts", None),
+                inference_threads=self.params.inference_threads,
             )
-            if filt.load():
-                self._clip_filter = filt
-                self._clip_state = "ready"
-            else:
-                self._clip_state = "failed"
-        return self._clip_state == "ready"
+            if not filt.load():
+                if filt.load_error == "weights_missing":
+                    self.clip_warning = DOWNLOAD_HINT.format(cache_dir=CLIP_CACHE_DIR)
+                    return False
+                raise RuntimeError(f"CLIP 模型加载失败: {filt.load_error}")
+            self._clip_filter = filt
+        return True
 
-    def _clip_check_frame(self, img, ts, clip_frames, clip_skipped):
+    def _clip_check_frame(self, img, ts, clip_frames):
         """单帧服装分类：整帧送 CLIP 打分，结果记入 clip_frames。
 
         不裁腿部区域——实测整帧语义信号更强（CLIP 网页图预训练背景），
         详见 clip_filter 模块头注释。
         """
-        score = self._clip_filter.classify(img)
+        try:
+            score = self._clip_filter.classify(img)
+        except Exception as e:
+            raise RuntimeError(f"CLIP 推理失败（{ts:.1f}s）: {e}") from e
         if score is None:
-            clip_skipped.append({"t": round(ts, 1), "reason": "classify_error"})
-            return
+            raise RuntimeError(f"CLIP 推理无结果（{ts:.1f}s）")
         score["t"] = round(ts, 1)
         clip_frames.append(score)
         if self._report is not None:
@@ -177,6 +178,9 @@ class VideoProcessor:
             progress_cb=progress_cb,
             stop_check=stop_check,
         )
+        stopped = stop_check is not None and stop_check()
+        if not saved and not stopped:
+            raise RuntimeError(f"视频未读到采样帧: {video_path}")
         merged_segments = self.merge_segments(
             person_segments, self.merge_threshold_seconds, self.min_segment_seconds
         )
@@ -194,7 +198,6 @@ class VideoProcessor:
                 )
 
         # 停止请求下采样不完整，判定会失真，跳过闸门走既有流程
-        stopped = stop_check is not None and stop_check()
         skip_clipping = (
             clip_verdict["verdict"] == "reject" and not stopped
         )
@@ -208,38 +211,12 @@ class VideoProcessor:
         clip_paths = []
         if merged_segments and not skip_clipping:
             clip_paths = self.clip_video(video_path, merged_segments)
+            if not clip_paths:
+                raise RuntimeError(f"切割未产出片段: {video_path}")
 
         moved_paths = []
         if self.move_output_to_input and clip_paths:
-            moved_paths = self._move_output_to_input(video_path)
-
-        # 删除原视频的前提是 `delete_original_video` 打开 + 这段真被检测器扫过
-        # （`saved>0`、用户没中途停），然后：
-        # ① 切出了片段 → 删，产物就是这段录制的意义；
-        # ② 整段一个人物区间都没有（坐着打游戏/聊天、镜头里没人）→ 删，开着识别也没用；
-        # ③ 命中了人但区间都短于 `min_segment_seconds`、或 CLIP 整段拒绝 → 默认也删：跑完一轮
-        #    什么都没留下，留着白占盘（2026-12-10「臀线比发际线高」那个 30 分钟 404MB 文件）；
-        #    想留就打开 `keep_original_when_empty`（默认关）。
-        # ④ `clip_video` 执行失败（ffmpeg 报错）→ 留，那是故障不是结论，删了就真没了；
-        # 用户中途停止（采样不完整）与读不出帧（`saved=0`，检测器没看过这段）同理也留。
-        # （更早的版本 `safe_remove_file` 是无条件的，2026-11 有 59 条录制被清零。）
-        # （更早的版本 `safe_remove_file` 是无条件的，2026-11 有 59 条录制被清零。）
-        scanned = saved > 0 and not stopped
-        if self.delete_original_video:
-            if clip_paths:
-                safe_remove_file(video_path)
-            elif scanned and not self._clip_failed and not self.keep_original_when_empty:
-                logger.info(
-                    f"识别未产出任何片段（采样 {saved} 帧，原始区间 {len(person_segments)}，"
-                    f"合并区间 {len(merged_segments)}，CLIP={clip_verdict['verdict']}），删除原视频: {video_path}"
-                )
-                safe_remove_file(video_path)
-            else:
-                logger.warning(
-                    f"识别未产出任何片段（采样 {saved} 帧，原始区间 {len(person_segments)}，"
-                    f"停止={stopped}，切割失败={self._clip_failed}，"
-                    f"保留开关={self.keep_original_when_empty}），保留原视频: {video_path}"
-                )
+            moved_paths = self._move_output_to_input(video_path, clip_paths)
 
         if self._report is not None:
             self._report.finish_video(
@@ -256,12 +233,19 @@ class VideoProcessor:
         # 产物可能已被 _move_output_to_input 搬走，clip_paths 里的路径就失效了
         output_bytes = 0
         for path in moved_paths or clip_paths:
-            try:
-                output_bytes += os.path.getsize(path)
-            except OSError:
-                continue
-        # 不看 delete_original_video 开关而看文件是否还在：clip_video 合并分支里
-        # 也会删原视频，用实际状态判断能同时覆盖两个删除点
+            size = os.path.getsize(path)
+            if not size:
+                raise RuntimeError(f"切割产物为空: {path}")
+            output_bytes += size
+
+        # 切割期间也可能收到停止请求。只有完整处理成功才允许删除原片。
+        stopped = stopped or (stop_check is not None and stop_check())
+        if self.delete_original_video and not stopped and (clip_paths or not self.keep_original_when_empty):
+            if not clip_paths:
+                logger.info(
+                    f"识别未产出片段（采样 {saved} 帧，CLIP={clip_verdict['verdict']}），删除原视频: {video_path}"
+                )
+            safe_remove_file(video_path)
         deleted_bytes = 0 if os.path.exists(video_path) else orig_bytes
 
         return (
@@ -276,7 +260,7 @@ class VideoProcessor:
             [os.path.abspath(path) for path in (moved_paths or clip_paths) if os.path.isfile(path)],
         )
 
-    def _move_output_to_input(self, video_path: str) -> list[str]:
+    def _move_output_to_input(self, video_path: str, clip_paths: list[str]) -> list[str]:
         """把当前视频的剪辑产物按原目录结构移回视频所在目录。
 
         与 delete_original_video 配合：原视频删除、产物与录制文件同目录，
@@ -292,13 +276,12 @@ class VideoProcessor:
         rel_dir = os.path.dirname(os.path.relpath(os.path.abspath(video_path), abs_media_root))
         video_dst = os.path.join(abs_media_root, rel_dir) if rel_dir else abs_media_root
 
-        for item in os.listdir(video_src):
-            src = os.path.join(video_src, item)
-            dst = os.path.join(video_dst, item)
-            if os.path.isfile(src):
-                shutil.move(src, dst)
-                moved_paths.append(os.path.abspath(dst))
-                logger.info(f"移动剪辑产物到视频目录: {dst}")
+        # 同目录可能留有上次切割失败的残片，不能计入当前视频的上传清单。
+        for src in clip_paths:
+            dst = os.path.join(video_dst, os.path.basename(src))
+            shutil.move(src, dst)
+            moved_paths.append(os.path.abspath(dst))
+            logger.info(f"移动剪辑产物到视频目录: {dst}")
 
         # 产物全部移走后清理空的输出目录树
         try:
@@ -366,12 +349,15 @@ class VideoProcessor:
             if self.decode_backend == "pyav":
                 raise RuntimeError("decode_backend=pyav 但未安装 av")
             return None
+        container = None
         try:
             container = av.open(video_path)
             stream = container.streams.video[0]
             stream.thread_type = "AUTO"
             return (container, stream)
         except Exception as e:
+            if container is not None:
+                container.close()
             if self.decode_backend == "pyav":
                 raise
             logger.warning(f"PyAV 打开失败，本次回退 OpenCV 精确 seek: {e}")
@@ -390,10 +376,11 @@ class VideoProcessor:
         stop_check=None,
     ):
         start_time = datetime.now()
+        if model is None:
+            raise RuntimeError("检测模型未加载")
         cap = cv2.VideoCapture(video_path)
         if not cap.isOpened():
-            logger.error(f"无法打开视频: {video_path}")
-            return 0, 0, [], [], []
+            raise RuntimeError(f"无法打开视频: {video_path}")
 
         fps = cap.get(cv2.CAP_PROP_FPS)
         total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
@@ -406,68 +393,67 @@ class VideoProcessor:
         saved_count = 0
         person_segments = []
         current_segment = None
-        last_person_frame = None
         clip_frames: list[dict] = []
         clip_skipped: list[dict] = []
         last_clip_t: float | None = None
 
-        av_ctx = self._open_av_container(video_path)
-
         if fps <= 0:
-            logger.error(f"无法获取视频FPS，跳过: {video_name}")
             cap.release()
-            if av_ctx is not None:
-                av_ctx[0].close()
-            return 0, 0, [], [], []
+            raise RuntimeError(f"无法获取视频FPS: {video_name}")
 
         frame_interval = max(1, int(frame_seconds * fps))
         frame_indices = list(range(0, total_frames, frame_interval))
 
-        for i in range(0, len(frame_indices), batch_size):
-            if stop_check is not None and stop_check():
-                logger.info(f"收到停止请求，中止处理视频: {video_name}")
-                if current_segment is not None:
-                    current_segment["end_frame"] = max(frame_idx, current_segment["start_frame"])
-                    current_segment["end_time"] = current_segment["end_frame"] / fps
-                    person_segments.append(current_segment)
-                    current_segment = None
-                break
+        av_ctx = None
+        try:
+            av_ctx = self._open_av_container(video_path)
+            for i in range(0, len(frame_indices), batch_size):
+                if stop_check is not None and stop_check():
+                    logger.info(f"收到停止请求，中止处理视频: {video_name}")
+                    if current_segment is not None:
+                        current_segment["end_frame"] = max(frame_idx, current_segment["start_frame"])
+                        current_segment["end_time"] = current_segment["end_frame"] / fps
+                        person_segments.append(current_segment)
+                        current_segment = None
+                    break
 
-            batch_indices = frame_indices[i : i + batch_size]
-            batch_frames = []
-            batch_frame_idxs = []
+                batch_indices = frame_indices[i : i + batch_size]
+                batch_frames = []
+                batch_frame_idxs = []
 
-            for idx in batch_indices:
-                if av_ctx is not None:
-                    frame = _av_grab_frame(av_ctx, idx / fps)
-                    if frame is None:
-                        continue
-                else:
-                    cap.set(cv2.CAP_PROP_POS_FRAMES, idx)
-                    ret, frame = cap.read()
-                    if not ret:
-                        continue
-                batch_frames.append(frame)
-                batch_frame_idxs.append(idx)
+                for idx in batch_indices:
+                    if av_ctx is not None:
+                        frame = _av_grab_frame(av_ctx, idx / fps)
+                        if frame is None:
+                            if _av_is_tail(av_ctx, idx / fps):
+                                continue
+                            raise RuntimeError(f"PyAV 抽帧失败（第 {idx} 帧）")
+                    else:
+                        if not cap.set(cv2.CAP_PROP_POS_FRAMES, idx):
+                            raise RuntimeError(f"OpenCV 定位失败（第 {idx} 帧）")
+                        ret, frame = cap.read()
+                        if not ret or frame is None:
+                            raise RuntimeError(f"OpenCV 抽帧失败（第 {idx} 帧）")
+                    batch_frames.append(frame)
+                    batch_frame_idxs.append(idx)
 
-            if not batch_frames:
-                continue
+                if not batch_frames:
+                    continue
 
-            current_max_idx = batch_indices[-1]
-            video_progress = current_max_idx / total_frames * 100 if total_frames > 0 else 0
-            total_progress = (video_idx + video_progress / 100) / total_videos * 100
-            if progress_cb is not None:
-                progress_cb(
-                    {
-                        "video_name": video_name,
-                        "video_idx": video_idx,
-                        "total_videos": total_videos,
-                        "video_percent": round(video_progress, 1),
-                        "total_percent": round(total_progress, 1),
-                    }
-                )
+                current_max_idx = batch_indices[-1]
+                video_progress = current_max_idx / total_frames * 100 if total_frames > 0 else 0
+                total_progress = (video_idx + video_progress / 100) / total_videos * 100
+                if progress_cb is not None:
+                    progress_cb(
+                        {
+                            "video_name": video_name,
+                            "video_idx": video_idx,
+                            "total_videos": total_videos,
+                            "video_percent": round(video_progress, 1),
+                            "total_percent": round(total_progress, 1),
+                        }
+                    )
 
-            try:
                 results = model(
                     batch_frames,
                     classes=[person_cls],
@@ -475,6 +461,8 @@ class VideoProcessor:
                     imgsz=self.detector.imgsz,
                 )
 
+                if len(results) != len(batch_frames):
+                    raise RuntimeError(f"模型输出数量不符: {len(results)} 个结果，输入 {len(batch_frames)} 帧")
                 for j, result in enumerate(results):
                     frame_idx = batch_frame_idxs[j]
                     has_person, _img, max_box_ratio, _coords, _kp = self.detector.check_person(result)
@@ -491,7 +479,6 @@ class VideoProcessor:
                             current_segment["end_time"] = end_frame / fps
                             person_segments.append(current_segment)
                             current_segment = None
-                            last_person_frame = None
                     else:
                         if current_segment is None:
                             current_segment = {
@@ -505,7 +492,6 @@ class VideoProcessor:
                         end_candidate = min(frame_idx + frame_interval, total_frames - 1)
                         current_segment["end_frame"] = end_candidate
                         current_segment["end_time"] = end_candidate / fps
-                        last_person_frame = frame_idx
                         logger.debug(f"  - 检测到人，最大边界框占比: {max_box_ratio:.2%}")
 
                         if self._clip_gate_ready():
@@ -515,11 +501,13 @@ class VideoProcessor:
                                 or now_t - last_clip_t >= self.clip_sample_seconds
                             ):
                                 last_clip_t = now_t
-                                self._clip_check_frame(_img, now_t, clip_frames, clip_skipped)
+                                self._clip_check_frame(_img, now_t, clip_frames)
 
                     saved_count += 1
-            except Exception as e:
-                logger.error(f"批处理帧时发生错误: {e}")
+        finally:
+            cap.release()
+            if av_ctx is not None:
+                av_ctx[0].close()
 
         frame_idx = total_frames - 1 if total_frames > 0 else 0
 
@@ -527,10 +515,6 @@ class VideoProcessor:
             current_segment["end_frame"] = frame_idx
             current_segment["end_time"] = current_segment["end_frame"] / fps
             person_segments.append(current_segment)
-
-        cap.release()
-        if av_ctx is not None:
-            av_ctx[0].close()
 
         process_duration = datetime.now() - start_time
         logger.info(
@@ -541,7 +525,6 @@ class VideoProcessor:
 
     def clip_video(self, video_path, segments, video_format="mp4"):
         """根据人物区间切割视频。输出保持相对 media_root 的目录结构。"""
-        self._clip_failed = False
         if not segments:
             logger.info("没有检测到有效的人物区间，跳过视频切割")
             return []
@@ -562,7 +545,6 @@ class VideoProcessor:
                 sub_output_dir,
                 video_name,
                 video_format,
-                self.delete_original_video,
             )
             if merged_paths:
                 return merged_paths
@@ -588,25 +570,22 @@ class VideoProcessor:
                 )
                 clip_paths.append(output_path)
             except ffmpeg.Error as e:
-                self._clip_failed = True
-                logger.error(f"切割视频片段 {i + 1} 失败: {e.stderr.decode() if e.stderr else e}")
+                raise RuntimeError(f"切割视频片段 {i + 1} 失败: {_ffmpeg_error(e)}") from e
 
         if self.merge_clips and len(clip_paths) > 1:
+            temp_list_path = os.path.join(sub_output_dir, f"temp_list_{video_name}.txt")
             try:
                 merged_filename = f"{video_name}{self.merged_suffix}.{video_format}"
                 merged_output_path = os.path.join(sub_output_dir, merged_filename)
 
-                temp_list_path = os.path.join(sub_output_dir, f"temp_list_{video_name}.txt")
                 with open(temp_list_path, "w") as f:
-                    for clip_path in clip_paths:
-                        f.write(f"file '{os.path.abspath(clip_path)}'\n")
+                    f.writelines(f"file '{os.path.abspath(path)}'\n" for path in clip_paths)
 
                 (
                     ffmpeg.input(temp_list_path, format="concat", safe=0)
                     .output(merged_output_path, codec="copy")
                     .run(capture_stdout=True, capture_stderr=True, overwrite_output=True)
                 )
-                os.remove(temp_list_path)
 
                 logger.info(f"成功合并 {len(clip_paths)} 个视频片段，保存至 {merged_output_path}")
 
@@ -617,13 +596,10 @@ class VideoProcessor:
                     if safe_remove_file(clip_path):
                         logger.info(f"已删除原始视频片段: {clip_path}")
 
-                if self.delete_original_video:
-                    if safe_remove_file(video_path):
-                        logger.info(f"已删除原始视频: {video_path}")
             except ffmpeg.Error as e:
-                logger.error(f"合并视频片段失败: {e.stderr.decode() if e.stderr else e}")
-            except Exception as e:
-                logger.error(f"合并视频片段时发生错误: {e}")
+                raise RuntimeError(f"合并视频片段失败: {_ffmpeg_error(e)}") from e
+            finally:
+                safe_remove_file(temp_list_path)
 
         return clip_paths
 
@@ -634,7 +610,6 @@ class VideoProcessor:
         sub_output_dir,
         video_name,
         video_format,
-        delete_original_video,
     ):
         """concat demuxer 的 inpoint/outpoint 一次完成切割与合并。
 
@@ -658,12 +633,10 @@ class VideoProcessor:
                 .run(capture_stdout=True, capture_stderr=True, overwrite_output=True)
             )
         except ffmpeg.Error as e:
-            self._clip_failed = True
-            logger.error(f"一次性切割合并失败: {e.stderr.decode() if e.stderr else e}")
+            logger.warning(f"一次性切割合并失败: {_ffmpeg_error(e)}")
             return []
         except Exception as e:
-            self._clip_failed = True
-            logger.error(f"一次性切割合并时发生错误: {e}")
+            logger.warning(f"一次性切割合并时发生错误: {e}")
             return []
         finally:
             safe_remove_file(temp_list_path)
@@ -674,28 +647,44 @@ class VideoProcessor:
             f"保存至 {merged_output_path}"
         )
 
-        if delete_original_video:
-            if safe_remove_file(video_path):
-                logger.info(f"已删除原始视频: {video_path}")
-
         return [merged_output_path]
 
 
-def _av_grab_frame(ctx, target_sec):
-    """取 target_sec 处的帧（BGR ndarray），失败返回 None。"""
+def _ffmpeg_error(error):
+    # 任务消息只取错误末尾，避免把 ffmpeg 的版本及编解码器清单写入状态文件。
+    return error.stderr.decode(errors="replace").strip()[-500:] if error.stderr else str(error)
+
+
+def _av_is_tail(ctx, target_sec):
+    # OpenCV 帧数与 PyAV 时间轴可能相差一帧。只有已知到达流尾时才允许跳过。
     container, stream = ctx
+    if stream.duration:
+        end = float(stream.duration * stream.time_base)
+    elif container.duration:
+        end = container.duration / av.time_base
+    else:
+        return False
+    rate = getattr(stream, "average_rate", None)
+    return target_sec >= end - (1 / float(rate) if rate else 0)
+
+
+def _av_grab_frame(ctx, target_sec):
+    """取 target_sec 处的帧（BGR ndarray），正常 EOF 返回 None。"""
+    container, stream = ctx
+    target_pts = int(round(target_sec / stream.time_base))
     try:
-        target_pts = int(round(target_sec / stream.time_base))
         container.seek(target_pts, stream=stream)
-        prev = None
-        for frame in container.decode(stream):
-            if frame.pts is None:
-                return frame.to_ndarray(format="bgr24")
-            if frame.pts >= target_pts:
-                if prev is not None and (target_pts - prev.pts) < (frame.pts - target_pts):
-                    return prev.to_ndarray(format="bgr24")
-                return frame.to_ndarray(format="bgr24")
-            prev = frame
-    except Exception as e:
-        logger.warning(f"PyAV 取帧失败（{target_sec:.2f}s），跳过该采样点: {e}")
+    except (EOFError, OSError):
+        if _av_is_tail(ctx, target_sec):
+            return None
+        raise
+    prev = None
+    for frame in container.decode(stream):
+        if frame.pts is None:
+            return frame.to_ndarray(format="bgr24")
+        if frame.pts >= target_pts:
+            if prev is not None and (target_pts - prev.pts) < (frame.pts - target_pts):
+                return prev.to_ndarray(format="bgr24")
+            return frame.to_ndarray(format="bgr24")
+        prev = frame
     return None

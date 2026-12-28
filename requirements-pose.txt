@@ -1,6 +1,9 @@
-ultralytics>=8.3.0
+onnxruntime==1.24.4; python_version >= '3.11'
+onnxruntime==1.23.2; python_version < '3.11'
 opencv-python-headless
 numpy>=1.26.4,<2.3
 ffmpeg-python
 av
-open_clip_torch>=2.20.0
+pillow
+ftfy
+regex

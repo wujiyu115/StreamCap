@@ -12,7 +12,7 @@ services:
       - ./logs:/app/logs
       - ./config:/app/config
       - ./downloads:/app/downloads
-      # CLIP 服装分类权重（约 580MB，外置不进镜像；下载: python scripts/download_clip_model.py models）
+      # CLIP 外置权重（约 605 MB），容器内运行 python scripts/download_clip_model.py
       - ./models:/app/models
       - ./.env:/app/.env
     healthcheck:

@@ -1,6 +1,7 @@
-"""人体检测器：YOLOv8 检测 + 姿态识别（移植自 video_pose/app/detector.py）。
+"""人体检测器：YOLOv8 ONNX Runtime（CPU）检测 + 姿态识别（移植自 video_pose/app/detector.py）。
 
-改造点：构造参数改为 PoseParams 注入，不再依赖模块级 ConfigManager 单例。
+改造点：构造参数改为 PoseParams 注入，不再依赖模块级 ConfigManager 单例；
+推理走独立 CPU ONNX Runtime（yolo_onnx.py），运行时不依赖 torch/ultralytics。
 """
 
 from __future__ import annotations
@@ -11,6 +12,7 @@ from math import acos, degrees
 import numpy as np
 
 from .pose_params import PoseParams
+from .yolo_onnx import YoloOnnxModel
 
 logger = logging.getLogger("video_pose")
 
@@ -121,22 +123,21 @@ class Detector:
 
     def load_models(self):
         """加载检测模型。姿态模型本身同时输出边界框与关键点，启用姿态检测时只加载它。"""
-        from ultralytics import YOLO
-
-        # 限制 torch 推理线程数（0=不限制）。CPU 推理默认占满所有核，
-        # 与录制/合并抢 CPU；限制后速度换余量。
         if self.inference_threads > 0:
-            import torch
-
-            torch.set_num_threads(self.inference_threads)
             logger.info(f"推理线程数限制为: {self.inference_threads}")
 
         if self.enable_pose_detection:
             logger.info(f"加载姿态模型（单模型模式）: {self.pose_model_path}")
-            self.model = YOLO(self.pose_model_path)
+            model_path = self.pose_model_path
         else:
             logger.info(f"加载检测模型: {self.model_path}")
-            self.model = YOLO(self.model_path)
+            model_path = self.model_path
+
+        self.model = YoloOnnxModel(
+            model_path,
+            pose=self.enable_pose_detection,
+            inference_threads=self.inference_threads,
+        )
 
         logger.info(f"推理输入尺寸 imgsz: {self.imgsz}, 批处理大小: {self.batch_size}")
         return self.model
@@ -147,39 +148,30 @@ class Detector:
         Returns:
             tuple: (是否检测到人, 图像, 最大边界框占比, 最大边界框坐标, 关键点数据)
         """
-        has_person = bool(result.summary())
-        if not has_person:
-            return False, result.orig_img, 0, None, None
-
         img = result.orig_img
-        img_area = img.shape[0] * img.shape[1]
-        boxes = result.boxes
-
-        if len(boxes) == 0:
+        box_coords = result.boxes
+        if len(box_coords) == 0:
             return False, img, 0, None, None
 
-        box_coords = boxes.xyxy.cpu().numpy()
+        img_area = img.shape[0] * img.shape[1]
         areas = (box_coords[:, 2] - box_coords[:, 0]) * (box_coords[:, 3] - box_coords[:, 1])
         max_box_idx = int(np.argmax(areas))
         max_box_area = areas[max_box_idx]
         max_box_ratio = max_box_area / img_area
         max_box_coords = box_coords[max_box_idx]
 
-        if max_box_coords is None:
-            return False, img, max_box_ratio, None, None
         if max_box_ratio < self.person_min_ratio:
             return False, img, max_box_ratio, max_box_coords, None
 
         if not self.enable_pose_detection:
             return True, img, max_box_ratio, max_box_coords, None
 
-        kp_data = getattr(result, "keypoints", None)
-        kp_data = kp_data.data if kp_data is not None else None
+        kp_data = result.keypoints
         if kp_data is None or len(kp_data) <= max_box_idx:
             logger.debug("  - 姿态模型未检测到关键点，跳过此帧")
             return False, img, max_box_ratio, max_box_coords, None
 
-        keypoints = kp_data.cpu().numpy()[max_box_idx]
+        keypoints = kp_data[max_box_idx]
 
         target_confs = keypoints[self.keypoint_indices, 2]
         if not np.any(target_confs >= self.conf_threshold):

@@ -147,6 +147,14 @@ The code version in the Docker image repository may not always be the latest. If
 docker build -t streamcap .
 ```
 
+### Person detection and optional CLIP filtering
+
+The Docker image includes CPU ONNX Runtime and both YOLOv8 models. For a source installation, run `python -m pip install -r requirements-pose.txt`. Existing paths to the bundled `.pt` files map to their ONNX equivalents. Custom models must use the same ONNX output formats.
+
+CLIP uses OpenAI ViT-B/32 QuickGELU and reuses compatible weights from the existing Hugging Face cache. Run `python scripts/download_clip_model.py` or `docker compose exec streamcap python scripts/download_clip_model.py` to verify or download the external weights (about 605 MB) in `models/clip/`. Set `HF_ENDPOINT=https://huggingface.co` to use the upstream host instead of the default mirror.
+
+Missing weights skip CLIP filtering with a warning. If inference or clipping fails, the task reports the error and keeps the source recording. The configured deletion policy still applies after a successful scan with no clips.
+
 ## 😺 Supported Platforms
 
 **Domestic Platforms (30+)**:  

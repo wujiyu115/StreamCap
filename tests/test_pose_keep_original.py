@@ -9,9 +9,15 @@
 - 整段一个人物区间都没有（坐着打游戏/聊天、镜头里没人）→ 删；
 - 命中了人但区间都短于 `min_segment_seconds` / CLIP 整段拒绝 → **也删**：跑完一轮什么都不剩，
   留着白占盘（2026-12-10「臀线比发际线高」30 分钟 404MB 就是这种：只捞到两个 9.96 秒区间）；
-- 例外只有两种，都是「没判定成」而不是「判定为空」：用户中途停止、读不出帧（`saved=0`）；
-- 唯一不删的产物为空情形：`clip_video` ffmpeg 报错（故障，删了就真没了）。
+- 用户停止或抽帧、推理、切割失败时留原片，即使已切出部分片段。
 """
+import json
+import logging
+import signal
+
+import ffmpeg
+import pytest
+
 from app.core.pose.pose_params import PoseParams
 from app.core.pose.video_processor import VideoProcessor
 
@@ -29,13 +35,13 @@ def make_processor(tmp_path, **overrides):
     return VideoProcessor(detector=_Detector(), params=params, media_root=str(tmp_path))
 
 
-def fake_run(processor, *, person_segments=(), merged_segments=(), clip_paths=(), saved=100):
+def fake_run(processor, *, person_segments=(), merged_segments=(), clip_paths=(), saved=100, clip_frames=()):
     """把「检测 + 切割」两步替换成固定结果，只留被删/保留的判断逻辑。"""
     processor.process_video = lambda *a, **kw: (
         100,
         saved,
         list(person_segments),
-        [],
+        list(clip_frames),
         [],
     )
     processor.merge_segments = lambda *a, **kw: list(merged_segments)
@@ -75,7 +81,8 @@ def test_unreadable_video_keeps_original(tmp_path):
     processor = make_processor(tmp_path)
     fake_run(processor, saved=0)
 
-    processor.process_video_file(str(video))
+    with pytest.raises(RuntimeError, match="采样"):
+        processor.process_video_file(str(video))
 
     assert video.exists()
 
@@ -87,6 +94,7 @@ def test_clip_filter_rejected_deletes_original(tmp_path):
     processor = make_processor(tmp_path, clip_filter_enabled=True)
     fake_run(
         processor,
+        clip_frames=[{"is_positive": False}],
         person_segments=[{"start": 0.0, "end": 40.0}],
         merged_segments=[{"start": 0.0, "end": 40.0}],
     )
@@ -119,12 +127,8 @@ def test_clip_failure_keeps_original(tmp_path):
         merged_segments=[{"start": 0.0, "end": 40.0}],
     )
 
-    def boom(*a, **kw):
-        processor._clip_failed = True   # clip_video 里 ffmpeg 报错时置的标记
-        return []
-
-    processor.clip_video = boom
-    processor.process_video_file(str(video))
+    with pytest.raises(RuntimeError, match="切割"):
+        processor.process_video_file(str(video))
 
     assert video.exists(), "切割失败不能当成「没东西可留」把录制删掉"
 
@@ -161,7 +165,94 @@ def test_with_clips_deletes_original(tmp_path):
     assert result[5] > 0        # output_bytes
     assert result[6] == 1024    # deleted_bytes = 原视频大小
 
+
 def test_params_read_keep_flag_from_config():
     """设置页开关走 pose_detection.keep_original_when_empty，默认关（= 删）。"""
     assert PoseParams.from_user_config({}).keep_original_when_empty is False
     assert PoseParams.from_user_config({"keep_original_when_empty": True}).keep_original_when_empty is True
+
+
+@pytest.mark.parametrize("merge", [False, True])
+def test_partial_ffmpeg_failure_keeps_original(tmp_path, monkeypatch, merge):
+    video = tmp_path / "partial.mp4"
+    video.write_bytes(b"source")
+    processor = make_processor(tmp_path, video_output_dir=str(tmp_path / "out"), merge_clips=merge)
+    segments = [{"start_time": i, "end_time": i + 1} for i in range(3)]
+    processor.process_video = lambda *a, **kw: (90, 3, segments, [], [])
+    processor.merge_segments = lambda *args: segments
+
+    def run(self, **kwargs):
+        args = ffmpeg.get_args(self)
+        if "-avoid_negative_ts" in args or "_clip_002" in args[-1]:
+            raise ffmpeg.Error("ffmpeg", b"", b"cut failed")
+        with open(args[-1], "wb") as output:
+            output.write(b"clip")
+
+    monkeypatch.setattr(ffmpeg.nodes.OutputStream, "run", run)
+    with pytest.raises(RuntimeError, match="切割"):
+        processor.process_video_file(str(video))
+    assert video.read_bytes() == b"source"
+
+
+def test_next_video_excludes_partial_output(tmp_path):
+    video = tmp_path / "ok.mp4"
+    video.write_bytes(b"source")
+    output = tmp_path / "out"
+    output.mkdir()
+    clip = output / "ok_merged.mp4"
+    clip.write_bytes(b"good")
+    partial = output / "failed_clip_001.mp4"
+    partial.write_bytes(b"partial")
+    processor = make_processor(tmp_path, video_output_dir=str(output))
+    fake_run(processor, merged_segments=[{}], clip_paths=[str(clip)])
+    result = processor.process_video_file(str(video))
+    assert result[8] == [str(tmp_path / clip.name)]
+    assert partial.exists()
+
+
+def test_stop_while_clipping_keeps_original(tmp_path):
+    video = tmp_path / "stopped.mp4"
+    video.write_bytes(b"source")
+    processor = make_processor(tmp_path)
+    fake_run(processor, merged_segments=[{}])
+    clip = tmp_path / "clip.mp4"
+
+    def cut(*args):
+        clip.write_bytes(b"clip")
+        return [str(clip)]
+
+    processor.clip_video = cut
+    processor.process_video_file(str(video), stop_check=clip.exists)
+    assert video.exists()
+
+
+@pytest.mark.parametrize("load_error", [False, True])
+def test_task_runner_reports_fault(tmp_path, monkeypatch, caplog, load_error):
+    # task_runner 在模块导入时安装 SIGTERM 处理器，不能改掉 pytest 的处理器。
+    monkeypatch.setattr(signal, "signal", lambda *args: None)
+    from app.core.pose import task_runner
+    from app.core.pose.detector import Detector
+
+    monkeypatch.setattr(task_runner, "_setup_logger", lambda: logging.getLogger("video_pose"))
+    spec = tmp_path / "spec.json"
+    spec.write_text(json.dumps({"task_dir": str(tmp_path), "videos": ["bad.mp4", "ok.mp4"]}))
+
+    def load(detector):
+        if load_error:
+            raise RuntimeError("bad model")
+        detector.model = object()
+
+    def process(self, path, *args, **kwargs):
+        if path.endswith("bad.mp4"):
+            raise RuntimeError("bad inference")
+        return 1, 1, 0, 0, 0, 0, 0, {}, []
+
+    monkeypatch.setattr(Detector, "load_models", load)
+    monkeypatch.setattr(VideoProcessor, "process_video_file", process)
+    assert task_runner.main(["--spec", str(spec)]) == 1
+    state = json.loads((tmp_path / "state.json").read_text())
+    reason = "bad model" if load_error else "bad inference"
+    assert state["status"] == "failed"
+    assert reason in state["message"]
+    assert reason in caplog.text
+    assert state["summary"]["saved"] == (0 if load_error else 1)

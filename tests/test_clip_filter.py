@@ -11,11 +11,13 @@ import pytest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from app.core.pose.clip_filter import (
+    ClipFilter,
     aggregate_verdict,
     score_frame,
     weights_available,
 )
 from app.core.pose.pose_params import DEFAULTS, PoseParams
+from app.core.pose.clip_weights import CLIP_FILE, CLIP_SHA256, CLIP_SIZE, find_weights
 
 
 # ── 外置权重探测 ──────────────────────────────────────────
@@ -29,12 +31,43 @@ class TestWeightsAvailable:
         assert weights_available(str(tmp_path)) is False
 
     def test_hub_cache_layout(self, tmp_path):
-        (tmp_path / "models--timm--vit_base_patch32_clip_224.openai" / "blobs").mkdir(parents=True)
-        assert weights_available(str(tmp_path)) is True
+        hub = tmp_path / "models--timm--vit_base_patch32_clip_224.openai"
+        (hub / "blobs").mkdir(parents=True)
+        assert not weights_available(tmp_path)
+        blob = hub / "blobs" / CLIP_SHA256
+        with blob.open("wb") as stream:
+            stream.truncate(CLIP_SIZE)
+        assert find_weights(tmp_path) == blob
+        assert weights_available(tmp_path)
 
-    def test_legacy_bin_layout(self, tmp_path):
+    def test_old_bin_is_not_an_onnx_weight_file(self, tmp_path):
         (tmp_path / "open_clip_pytorch_model.bin").touch()
-        assert weights_available(str(tmp_path)) is True
+        assert not weights_available(tmp_path)
+
+    def test_missing_skips_but_corruption_fails(self, tmp_path):
+        filt = ClipFilter(cache_dir=str(tmp_path))
+        assert not filt.load()
+        assert filt.load_error == "weights_missing"
+        (tmp_path / CLIP_FILE).write_bytes(b"truncated")
+        assert not weights_available(tmp_path)
+        with pytest.raises(ValueError, match="权重损坏"):
+            filt.load()
+        assert not filt.available
+
+    def test_unsupported_model_does_not_silently_use_default(self, tmp_path):
+        with pytest.raises(ValueError, match="Unsupported CLIP"):
+            ClipFilter(model_name="ViT-L-14", cache_dir=str(tmp_path)).load()
+
+    def test_offline_clip(self):
+        if not weights_available():
+            pytest.skip("CLIP external weights not installed")
+        import numpy as np
+
+        filt = ClipFilter(inference_threads=1)
+        assert filt.load()
+        score = filt.classify(np.zeros((320, 320, 3), dtype=np.uint8))
+        assert score["pos_prob"] == pytest.approx(0.6247, abs=0.0002)
+        assert score["is_positive"]
 
     def test_only_locks_or_tags_not_weights(self, tmp_path):
         (tmp_path / ".locks").mkdir()

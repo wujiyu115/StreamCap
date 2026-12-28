@@ -196,7 +196,7 @@ clip_test/
 
 # 外置模型目录（挂载卷，不进镜像不进 git；目前只有 CLIP，见
 # scripts/download_clip_model.py）
-models/
+/models/
 
 # 扫码登录脚本产出的二维码（敏感登录 token，别进仓库）
 /config/douyin_login_qrcode.png

@@ -21,4 +21,7 @@ docs
 assets
 clip_test
 models
+app/core/pose/models/*.pt
+scripts/export_*py
+**/__pycache__
 pose_output

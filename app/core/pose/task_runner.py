@@ -170,6 +170,8 @@ def main(argv=None) -> int:
 
         detector = Detector(params)
         detector.load_models()
+        if detector.model is None:
+            raise RuntimeError("检测模型加载失败")
         # CLIP 分类明细报告（json/html/缩略图）默认不落盘，只在
         # clip_save_reports 显式开启时写入任务目录，随任务目录自动清理
         report_dir = (
@@ -192,6 +194,7 @@ def main(argv=None) -> int:
             message="开始处理",
         )
 
+        errors = []
         for idx, video_path in enumerate(videos):
             if stop_event.is_set():
                 break
@@ -268,8 +271,12 @@ def main(argv=None) -> int:
                     total_percent=round((idx + 1) / total * 100, 1),
                     message=f"{os.path.basename(video_path)} 完成",
                 )
-            except Exception:
+            except Exception as e:
                 log.exception(f"处理文件 {video_path} 时发生错误")
+                errors.append(f"{os.path.basename(video_path)}: {e}")
+
+        if errors:
+            summary["errors"] = errors
 
         stopped = stop_event.is_set()
         finished_at = datetime.now().isoformat(timespec="seconds")
@@ -284,12 +291,15 @@ def main(argv=None) -> int:
             )
             return 0
 
+        if errors:
+            raise RuntimeError(f"{len(errors)} 个视频处理失败: {errors[0]}")
+
         log.info(f"任务完成: {json.dumps(summary, ensure_ascii=False)}")
         write_state(
             status="completed",
             started_at=started_at,
             finished_at=finished_at,
-            message="任务完成",
+            message=processor.clip_warning or "任务完成",
             summary=summary,
         )
         return 0

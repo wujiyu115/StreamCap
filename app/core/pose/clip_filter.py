@@ -2,7 +2,7 @@
 
 pose 命中帧整帧送 CLIP 做图文相似度打分（正/负 prompt 组类均值对比）；
 视频级聚合正例占比低于阈值时整段丢弃（不切割不合并，原视频走既有删除
-路径）。无成功分类帧（模型加载失败/权重缺失）按保留处理，宁可漏删不错删。
+路径）。缺少权重时跳过过滤，加载或推理失败时中止当前文件并保留原片。
 
 不裁腿部区域：实测 8 段视频整帧的正例帧 47/56，优于髋→踝裁剪的 35/56
 ——CLIP 在网页图上预训练，擅长整图语义；裁剪反而丢失场景上下文，还会
@@ -10,10 +10,7 @@ pose 命中帧整帧送 CLIP 做图文相似度打分（正/负 prompt 组类均
 
 权重是外置的（约 580MB，不进镜像也不进 git）：默认在 <run_path>/models/clip，
 下载见 scripts/download_clip_model.py。目录缺失或无缓存权重时 CLIP 闸门
-自动跳过（日志 + 任务 state.json 提示下载方法），判定按保留处理。
-
-纯逻辑（打分、聚合、报告）不依赖 torch，可单测；模型加载与推理封装在
-ClipFilter 里，open_clip 惰性导入——未开启过滤的任务完全不碰重依赖。
+自动跳过并记录下载提示。只有开启过滤并命中人体时才加载 ONNX 模型。
 """
 
 from __future__ import annotations
@@ -25,18 +22,15 @@ import json
 import logging
 import math
 import os
-from pathlib import Path
 from typing import Any, Optional
 
+from .clip_weights import CLIP_CACHE_DIR, clip_graphs, find_weights, weights_available  # noqa: F401
 from .pose_params import (
     DEFAULT_NEGATIVE_PROMPTS,
     DEFAULT_POSITIVE_PROMPTS,
 )
 
 logger = logging.getLogger("video_pose")
-
-# CLIP 权重缓存目录（外置挂载：<run_path>/models/clip；开发环境在项目根）
-CLIP_CACHE_DIR = str(Path(os.environ.get("STREAMCAP_MODELS_DIR", "models")) / "clip")
 
 # 权重缺失时随日志/提示一起给出的下载方法
 DOWNLOAD_HINT = (
@@ -46,19 +40,14 @@ DOWNLOAD_HINT = (
 )
 
 
-def weights_available(cache_dir: Optional[str] = None) -> bool:
-    """权重目录里是否存在可用的离线缓存（open_clip 的 hub cache 结构）。
+def _features(session, inputs):
+    import numpy as np
 
-    未下载时提前探测，避免任务中途才失败——open_clip 拿不到权重会尝试
-    联网下载，离线容器里直接抛错。
-    """
-    cache = Path(cache_dir or CLIP_CACHE_DIR)
-    if not cache.is_dir():
-        return False
-    # hub cache 结构: models--*--*/snapshots/*/<file>（open_clip 也会读旧式 *.bin）
-    return any(cache.glob("models--*")) or any(cache.glob("*.bin")) or any(
-        cache.glob("*.safetensors")
-    )
+    features = session.run(["features"], {"input": inputs})[0]
+    norms = np.linalg.norm(features, axis=1, keepdims=True)
+    if features.shape != (len(inputs), 512) or not np.isfinite(norms).all() or (norms == 0).any():
+        raise ValueError("Invalid CLIP features")
+    return features / norms
 
 
 # 紧身修饰词命中的 prompt 权重：tightness 是本分类的核心信号，长裤/短裤
@@ -145,17 +134,19 @@ def aggregate_verdict(
 
 
 class ClipFilter:
-    """open_clip 零样本分类器（CPU 推理）。prompt 文本特征只编码一次。"""
+    """ONNX 零样本分类器。编码提示词后立即释放文本模型。"""
 
     def __init__(
         self,
-        model_name: str = "ViT-B-32",
+        model_name: str = "ViT-B-32-quickgelu",
         pretrained: str = "openai",
         positive_prompts: Optional[list[str]] = None,
         negative_prompts: Optional[list[str]] = None,
         cache_dir: Optional[str] = None,
+        inference_threads: int = 0,
     ):
-        self.model_name = model_name or "ViT-B-32"
+        self.inference_threads = max(0, int(inference_threads))
+        self.model_name = model_name or "ViT-B-32-quickgelu"
         self.pretrained = pretrained or "openai"
         self.positive_prompts = [p for p in (positive_prompts or []) if p] or list(
             DEFAULT_POSITIVE_PROMPTS
@@ -166,7 +157,6 @@ class ClipFilter:
         self.cache_dir = cache_dir or CLIP_CACHE_DIR
         self.load_error: Optional[str] = None
         self._model = None
-        self._preprocess = None
         self._text_features = None
 
     @property
@@ -174,60 +164,40 @@ class ClipFilter:
         return self._model is not None
 
     def load(self) -> bool:
-        """加载模型并预编码 prompt。失败置 load_error 返回 False（闸门失效，按保留处理）。
-
-        权重目录不存在/无缓存时不会尝试联网——直接返回带下载提示的失败，
-        离线容器里 open_clip 联网下载必然超时挂起，宁可秒失败。
-        """
+        """只允许缺少权重时跳过。损坏或不兼容时由任务处理器保留原片。"""
         if self._model is not None:
             return True
-        if not weights_available(self.cache_dir):
+        if (self.model_name, self.pretrained) != ("ViT-B-32-quickgelu", "openai"):
+            raise ValueError(f"Unsupported CLIP model: {self.model_name}/{self.pretrained}")
+        path = find_weights(self.cache_dir)
+        if path is None:
             self.load_error = "weights_missing"
             logger.warning(DOWNLOAD_HINT.format(cache_dir=self.cache_dir))
             return False
-        try:
-            import open_clip
-            import torch
+        import onnxruntime as ort
 
-            model, _, preprocess = open_clip.create_model_and_transforms(
-                self.model_name, pretrained=self.pretrained, cache_dir=self.cache_dir
-            )
-            model.eval()
-            tokenizer = open_clip.get_tokenizer(self.model_name)
-            prompts = self.positive_prompts + self.negative_prompts
-            with torch.no_grad():
-                tokens = tokenizer(prompts)
-                text_features = model.encode_text(tokens)
-                text_features = text_features / text_features.norm(
-                    dim=-1, keepdim=True
-                )
-            self._model = model
-            self._preprocess = preprocess
-            self._text_features = text_features
-            logger.info(
-                f"CLIP 模型加载完成: {self.model_name}/{self.pretrained}，"
-                f"正/负 prompt 各 {len(self.positive_prompts)}/{len(self.negative_prompts)} 条"
-            )
-            return True
-        except Exception as e:
-            self.load_error = str(e)
-            logger.error(f"CLIP 模型加载失败，服装分类闸门本次失效（按保留处理）: {e}")
-            return False
+        from .clip_preprocess import tokenize
+
+        options = ort.SessionOptions()
+        options.intra_op_num_threads = self.inference_threads
+        providers = ["CPUExecutionProvider"]
+        with clip_graphs(path, options) as graphs:
+            text = ort.InferenceSession(str(graphs / "clip-text.onnx"), options, providers=providers)
+            self._text_features = _features(text, tokenize(self.positive_prompts + self.negative_prompts))
+            del text
+            self._model = ort.InferenceSession(str(graphs / "clip-visual.onnx"), options, providers=providers)
+        self.load_error = None
+        logger.info("CLIP 模型加载完成: %s/%s", self.model_name, self.pretrained)
+        return True
 
     def classify(self, frame_bgr) -> Optional[dict[str, Any]]:
         """整帧（BGR ndarray）分类，返回 score_frame 结果；模型未就绪返回 None。"""
         if not self.available:
             return None
-        import numpy as np
-        import torch
-        from PIL import Image
+        from .clip_preprocess import preprocess
 
-        rgb = np.ascontiguousarray(frame_bgr[:, :, ::-1])
-        image = self._preprocess(Image.fromarray(rgb)).unsqueeze(0)
-        with torch.no_grad():
-            features = self._model.encode_image(image)
-            features = features / features.norm(dim=-1, keepdim=True)
-            sims = (features @ self._text_features.T).squeeze(0).tolist()
+        features = _features(self._model, preprocess(frame_bgr))
+        sims = (features @ self._text_features.T)[0].tolist()
         prompt_order = self.positive_prompts + self.negative_prompts
         return score_frame(dict(zip(prompt_order, sims)), self.positive_prompts, self.negative_prompts)
 

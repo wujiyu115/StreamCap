@@ -107,6 +107,14 @@ python main.py --host 0.0.0.0 --port 6006
 
 如果程序提示缺少 FFmpeg，请访问 FFmpeg 官方下载页面 [Download FFmpeg](https://ffmpeg.org/download.html)，下载预编译的 FFmpeg 可执行文件，并配置环境变量。
 
+### 人体识别和 CLIP 权重
+
+Docker 镜像内置 YOLOv8 检测、姿态模型以及 CPU 版 ONNX Runtime。源码安装需执行 `python -m pip install -r requirements-pose.txt`。旧任务指向内置 `.pt` 的路径会自动切换到同名 `.onnx`。自定义模型需提供相同输出格式的 ONNX 文件。
+
+可选的 CLIP 服装分类使用 OpenAI ViT-B/32 QuickGELU。原有 Hugging Face 缓存中的匹配权重可以直接复用。首次使用请运行 `python scripts/download_clip_model.py`，Docker 用户运行 `docker compose exec streamcap python scripts/download_clip_model.py`。脚本会校验本地文件，必要时下载约 605 MB 到 `models/clip/`，默认使用 `hf-mirror.com`，也可设置 `HF_ENDPOINT=https://huggingface.co`。
+
+缺少权重时会提示并跳过 CLIP 过滤。模型损坏、推理失败或切割失败时会保留原片并报告错误。正常扫描结束后没有片段时，仍按设置决定是否删除原片。模型维护见 [ONNX 导出说明](docs/pose-onnx.md)。
+
 ## 😺已支持平台
 
 **国内平台（30+）**：

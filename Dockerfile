@@ -41,21 +41,10 @@ ENV PATH="/opt/venv/bin:$PATH"
 
 COPY requirements.txt requirements-pose.txt requirements-login.txt ./
 
-# 先从 CPU 专用源装 torch/torchvision，避免 ultralytics 拉取数 GB 的 CUDA 版本；
-# venv 在 PATH 上，后续安装 ultralytics 时能识别已装的 CPU torch，不会回退到 CUDA 版。
-# CLIP 权重不进镜像：外置挂载到 /app/models/clip（宿主机模型 share），
-# 用 scripts/download_clip_model.py 下载；未下载时 CLIP 闸门自动跳过并提示。
-RUN HF_ENDPOINT=https://hf-mirror.com pip install --no-cache-dir --root-user-action=ignore \
-        --index-url https://download.pytorch.org/whl/cpu \
-        torch torchvision \
-    && HF_ENDPOINT=https://hf-mirror.com pip install --no-cache-dir --root-user-action=ignore -r requirements.txt \
-    && HF_ENDPOINT=https://hf-mirror.com pip install --no-cache-dir --root-user-action=ignore -r requirements-pose.txt \
-    && pip install --no-cache-dir --root-user-action=ignore -r requirements-login.txt \
-    # ultralytics 会拉入非 headless 的 opencv-python（依赖 libGL 且与 headless 重复），
-    # 统一只保留 headless 版：省约 230MB，运行时也不需要 libGL。
-    # 卸载目标不存在时 pip 报错，忽略后只装 headless 版即可。
-    && (pip uninstall -y opencv-python opencv-python-headless || true) \
-    && pip install --no-cache-dir --root-user-action=ignore opencv-python-headless
+# 两个 YOLO 模型随镜像发布，CLIP 的 safetensors 权重继续挂载在 /app/models/clip。
+RUN pip install --no-cache-dir --no-compile --root-user-action=ignore \
+        -r requirements.txt -r requirements-pose.txt -r requirements-login.txt \
+    && pip check
 
 # 扫码登录用的浏览器：只装 chromium headless shell。
 # - 不用完整 chromium：省约 127MB（headless shell 262MB vs chromium 389MB），我们只驱动页面取二维码
@@ -65,6 +54,15 @@ RUN HF_ENDPOINT=https://hf-mirror.com pip install --no-cache-dir --root-user-act
 ENV PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright
 RUN playwright install --no-progress --only-shell chromium \
     && find /opt/ms-playwright -type f -name '*.pak' ! -name 'en-US.pak' ! -name 'zh-CN.pak' -delete
+
+# 清理 venv 初始化和 Playwright 安装期间生成的字节码，保留无源码的字节码。
+RUN python -B - <<'PY'
+from importlib.util import cache_from_source
+from pathlib import Path
+
+for source in Path('/opt/venv').rglob('*.py'):
+    Path(cache_from_source(str(source))).unlink(missing_ok=True)
+PY
 
 COPY . .
 COPY --from=frontend-build /build/dist ./frontend/dist
@@ -112,10 +110,6 @@ COPY --from=builder /app/config/ ./config_templates/
 
 COPY --from=builder /app/ ./
 
-# 禁用 NNPACK，避免部分硬件上刷 "Could not initialize NNPACK" 警告
-ENV PYTORCH_DISABLE_NNPACK=1
-# ultralytics 的 settings.json 落点：slim 镜像无 ~/.config，指定 /tmp 避免误导性警告
-ENV YOLO_CONFIG_DIR=/tmp
 
 ENV TZ=Asia/Shanghai
 RUN ln -snf /usr/share/zoneinfo/$TZ /etc/localtime && echo "$TZ" > /etc/timezone \
