@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query"
-import { BarChart3, Home, Info, LogOut, Menu, Moon, Radio, Settings, Sun, Tv, Video } from "lucide-react"
+import { BarChart3, Bookmark, Home, Info, LogOut, Menu, Moon, Radio, Settings, Sun, Tv, Video } from "lucide-react"
 import { useEffect, useState } from "react"
 import { NavLink, useLocation, useNavigate } from "react-router-dom"
 import { authApi } from "@/api"
@@ -56,13 +56,14 @@ const NAV_ITEMS = [
     { to: "/recordings", icon: Radio, labelKey: "nav.recordings" },
     { to: "/media", icon: Video, labelKey: "nav.media" },
     { to: "/following", icon: Tv, labelKey: "nav.following" },
+    { to: "/collections", icon: Bookmark, labelKey: "nav.collections", mobileMenu: true },
     { to: "/analytics", icon: BarChart3, labelKey: "nav.analytics" },
     { to: "/settings", icon: Settings, labelKey: "nav.settings" },
-    { to: "/about", icon: Info, labelKey: "nav.about" },
+    { to: "/about", icon: Info, labelKey: "nav.about", mobileMenu: true },
 ]
 
-// 「关于」低频，不占移动端底部 tab 位（入口在顶栏菜单）；桌面侧栏不受限
-const MOBILE_TAB_ITEMS = NAV_ITEMS.filter((item) => item.to !== "/about")
+const MOBILE_TAB_ITEMS = NAV_ITEMS.filter((item) => !item.mobileMenu)
+const MOBILE_MENU_ITEMS = NAV_ITEMS.filter((item) => item.mobileMenu)
 /** 桌面：固定左侧边栏；移动（<md）：顶栏 + 底部 Tab 导航 */
 export function AppLayout({ children }: { children: React.ReactNode }) {
     const i18n = useI18nState()
@@ -71,7 +72,7 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
     const navigate = useNavigate()
     const { pathname } = useLocation()
     const { t } = i18n
-    const isAnalytics = pathname.startsWith("/analytics")
+    const scrollPage = pathname.startsWith("/analytics") || pathname.startsWith("/collections")
 
     const logout = useMutation({
         mutationFn: authApi.logout,
@@ -98,10 +99,12 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
                             </Button>
                         </DropdownMenuTrigger>
                         <DropdownMenuContent align="end">
-                            <DropdownMenuItem onClick={() => navigate("/about")}>
-                                <Info className="mr-2 h-4 w-4" />
-                                {t("nav.about")}
-                            </DropdownMenuItem>
+                            {MOBILE_MENU_ITEMS.map((item) => (
+                                <DropdownMenuItem key={item.to} onClick={() => navigate(item.to)}>
+                                    <item.icon className="mr-2 h-4 w-4" />
+                                    {t(item.labelKey)}
+                                </DropdownMenuItem>
+                            ))}
                             <DropdownMenuItem onClick={() => i18n.setLang("zh_CN")}>
                                 简体中文 {i18n.lang === "zh_CN" && "✓"}
                             </DropdownMenuItem>
@@ -185,9 +188,9 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
 
                 {/* 主内容区：移动端留出底部导航高度（含 iOS 底部安全区）。
                     内层 wrapper 默认 h-full 配合父级 overflow-auto，让各页面实现「头部固定 + 仅列表滚动」。
-                    数据分析页例外：整页随主区滚动（其根容器不带 flex-1 / h-full），所以这里按路由去掉 h-full */}
+                    数据分析和收藏下载整页随主区滚动 */}
                 <main className="min-w-0 flex-1 overflow-auto pb-[calc(4rem+env(safe-area-inset-bottom))] md:pb-0">
-                    <div className={`mx-auto flex max-w-7xl flex-col p-4 md:p-6${isAnalytics ? "" : " h-full"}`}>{children}</div>
+                    <div className={`mx-auto flex max-w-7xl flex-col p-4 md:p-6${scrollPage ? "" : " h-full"}`}>{children}</div>
                 </main>
 
                 {/* 移动端底部导航：整格可点（flex-1 + items-stretch）；

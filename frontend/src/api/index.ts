@@ -88,6 +88,9 @@ export const mediaApi = {
             "/media/clean",
             { path, max_bytes: maxBytes },
         ),
+    liveUploads: () => api.get<import("./types").LiveUpload>("/media/live-uploads"),
+    liveUploadAction: (action: "start" | "pause" | "resume") =>
+        api.post<{ ok: true }>(`/media/live-uploads/${action}`),
 }
 
 export const systemApi = {
@@ -96,8 +99,14 @@ export const systemApi = {
     checkUpdate: () => api.post<Record<string, unknown>>("/system/check-update"),
 }
 
-/** 抖音关注列表（我关注的人 / 谁在直播）。refresh 绕过服务端缓存重新拉。 */
 export const douyinApi = {
+    collections: (offset: number, limit: number) =>
+        api.get<import("./types").DouyinCollections>(`/douyin/collections?offset=${offset}&limit=${limit}`),
+    collectionAction: (action: import("./types").CollectionMode | "pause" | "resume") =>
+        api.post<{ ok: true }>(`/douyin/collections/${action}`),
+    collectionUploadAction: (action: "enable" | "pause" | "resume") =>
+        api.post<{ ok: true }>(`/douyin/collections/upload/${action}`),
+    /** 抖音关注列表（我关注的人 / 谁在直播）。refresh 绕过服务端缓存重新拉。 */
     self: (refresh = false) =>
         api.get<import("./types").DouyinSelfProfile>(`/douyin/following/self${refresh ? "?refresh=true" : ""}`),
     following: (page = 1, pageSize = 20, refresh = false, query = "") =>

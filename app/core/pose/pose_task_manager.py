@@ -457,6 +457,16 @@ class PoseTaskManager:
         state["log_size"] = os.path.getsize(log_path) if os.path.isfile(log_path) else 0
         return state
 
+    def active_files(self) -> set[str]:
+        """Input files a running or queued pose task still needs."""
+        with self._lock:
+            paths = {video for spec in self._queue for video in spec['videos']}
+            task_dir = self._task_dir if self._process_alive_locked() else None
+        if task_dir:
+            spec = json.loads((Path(task_dir) / 'spec.json').read_text(encoding='utf-8'))
+            paths.update(spec['videos'])
+        return paths
+
     def list_tasks(self) -> list[dict[str, Any]]:
         """当前任务 + 历史任务列表（按时间倒序，最近 20 条）。"""
         result: list[dict[str, Any]] = []

@@ -1,0 +1,347 @@
+"""Serial Douyin collection downloads. The ledger lives on the config volume, separate from media."""
+
+import asyncio
+import json
+import sqlite3
+import time
+from contextlib import closing, suppress
+from pathlib import Path
+
+import aiofiles
+import httpx
+
+from ..messages.notification_service import NotificationService
+from ..utils.logger import logger
+from .collection_uploads import SCHEMA, CollectionUploads, manifest_for
+from .platforms.douyin_collections import CollectionPausedError, check_status, collection_pages, media_urls
+from .platforms.douyin_login import REAL_UA
+
+
+def ids_of(items):
+    return [str(item.get('aweme_id') or '') for item in items]
+
+
+def new_job(mode):
+    return {'state': 'running', 'mode': mode, 'reason': '', 'pages': 0, 'scanned': 0, 'downloaded': 0,
+            'skipped': 0, 'failed': 0, 'current': '', 'part': 0, 'parts': 0, 'bytes': 0, 'size': 0,
+            'cursor': '0', 'seen': [], 'owner': '', 'head': ''}
+
+
+class Ledger:
+    def __init__(self, path):
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+
+    def connect(self):
+        db = sqlite3.connect(self.path)
+        db.row_factory = sqlite3.Row
+        return db
+
+    def load(self):
+        with closing(self.connect()) as db:
+            db.executescript(SCHEMA + '''
+                CREATE TABLE IF NOT EXISTS job (id INTEGER PRIMARY KEY, data TEXT);
+                CREATE TABLE IF NOT EXISTS baseline (owner TEXT PRIMARY KEY, head TEXT);
+                CREATE TABLE IF NOT EXISTS parts (id TEXT, part INTEGER, PRIMARY KEY(id, part));
+                CREATE TABLE IF NOT EXISTS history (id TEXT PRIMARY KEY, title TEXT, author TEXT,
+                    kind TEXT, files INTEGER, completed_at INTEGER);
+            ''')
+            row = db.execute('SELECT data FROM job WHERE id=1').fetchone()
+            if not row:
+                return dict(new_job('full'), state='idle')
+            job = json.loads(row[0])
+            if job['state'] in ('running', 'pausing'):
+                job.update(state='paused', reason='interrupted')
+            return job
+
+    def save(self, job, record=None):
+        with closing(self.connect()) as db, db:
+            if record:
+                entry, paths = record
+                manifest = manifest_for(paths)
+                db.execute('INSERT INTO history VALUES (?,?,?,?,?,?)', entry)
+                db.execute('INSERT INTO collection_uploads(id,folder,manifest) VALUES (?,?,?)',
+                           (entry[0], str(paths[0].parent.absolute()), json.dumps(manifest)))
+                db.execute('DELETE FROM parts WHERE id=?', (entry[0],))
+            if job['state'] == 'completed' and not job['failed'] and job['head']:
+                db.execute('INSERT OR REPLACE INTO baseline VALUES (?,?)', (job['owner'], job['head']))
+            db.execute('INSERT OR REPLACE INTO job VALUES (1,?)', (json.dumps(job),))
+
+    def baseline(self, owner):
+        with closing(self.connect()) as db:
+            row = db.execute('SELECT head FROM baseline WHERE owner=?', (owner,)).fetchone()
+            return row[0] if row else ''
+
+    def completed(self, ids):
+        with closing(self.connect()) as db:
+            marks = ','.join('?' for _ in ids)
+            known = db.execute(f'SELECT id FROM history WHERE id IN ({marks})', ids)
+            return {r[0] for r in known}
+
+    def parts(self, id):
+        with closing(self.connect()) as db:
+            return {r[0] for r in db.execute('SELECT part FROM parts WHERE id=?', (id,))}
+
+    def add_part(self, id, part):
+        with closing(self.connect()) as db, db:
+            db.execute('INSERT OR IGNORE INTO parts VALUES (?,?)', (id, part))
+
+    def history(self, offset, limit):
+        with closing(self.connect()) as db:
+            total = db.execute('SELECT count(*) FROM history').fetchone()[0]
+            rows = db.execute('''SELECT h.*, CASE u.uploaded WHEN 1 THEN 'uploaded' WHEN 0 THEN 'pending'
+                                 ELSE 'local' END AS upload_status FROM history h
+                                 LEFT JOIN collection_uploads u ON u.id=h.id
+                                 ORDER BY h.rowid DESC LIMIT ? OFFSET ?''', (limit, offset))
+            return {'total': total, 'history': [dict(r) for r in rows]}
+
+
+def extension(chunk, images):
+    try:
+        if not images and chunk[4:8] == b'ftyp' and chunk[8:12] not in (b'heic', b'mif1', b'avif'):
+            return '.mp4'
+        if images:
+            if chunk.startswith(b'\xff\xd8\xff'):
+                return '.jpg'
+            if chunk.startswith(b'\x89PNG\r\n\x1a\n'):
+                return '.png'
+            if chunk[8:12] == b'WEBP':
+                return '.webp'
+            if chunk[4:12] in (b'ftypavif', b'ftypheic'):
+                return '.' + chunk[8:12].decode()
+            if chunk.startswith(b'GIF8'):
+                return '.gif'
+    except (IndexError, UnicodeDecodeError):
+        pass
+    raise ValueError('Unknown media format')
+
+
+class CollectionDownloads:
+    def __init__(self, run_path, settings=None):
+        self.settings = settings
+        self.ledger = Ledger(Path(run_path) / 'config' / 'douyin_collections.sqlite3')
+        self.job = self.ledger.load()
+        self.uploads = CollectionUploads(self.ledger, self.notify_pause)
+        self.task = None
+        self.stop = asyncio.Event()
+        self.last_request = 0
+
+    async def notify_pause(self, reason, upload=False, live=False):
+        config = self.settings.user_config if self.settings else {}
+        api = config.get('bark_webhook_url')
+        if not config.get('bark_enabled') or not api:
+            return
+        reasons = {'transfer': '上传失败', 'verification': '远端回读校验失败', 'local': '源文件缺失或已变化',
+                   'unavailable': 'rclone 或配置不可用', 'storage': '存储异常', 'network': '网络异常',
+                   'rate_limited': '抖音限制访问', 'login_required': '抖音登录失效',
+                   'invalid_response': '收藏数据异常或连续下载失败'}
+        title = 'StreamCap · 收藏上传 115 已暂停' if upload else 'StreamCap · 抖音收藏下载已暂停'
+        if live:
+            title = 'StreamCap · 抖音直播上传 115 已暂停'
+        page = '视频管理页' if live else '收藏下载页'
+        try:
+            await NotificationService().send_to_bark(
+                api=api, title=title, content=f"{reasons.get(reason, '任务异常')}，请检查后在{page}继续。",
+                level=config.get('bark_interrupt_level', 'active'), sound=config.get('bark_sound', ''),
+                group='StreamCap', auto_copy=0,
+            )
+        except Exception as exc:
+            logger.warning(f'Collection pause notification failed: {type(exc).__name__}')
+
+    async def status(self, offset, limit):
+        history = await asyncio.to_thread(self.ledger.history, offset, limit)
+        upload = await self.uploads.status(history['history'])
+        private = ('owner', 'head', 'seen', 'cursor', 'failure_streak')
+        return {**{k: v for k, v in self.job.items() if k not in private}, **history, 'upload': upload}
+
+    def action(self, action, services, cookie, proxy):
+        if self.task and not self.task.done():
+            if action != 'pause':
+                return False
+            self.job['state'] = 'pausing'
+            self.stop.set()
+            return True
+        if action == 'pause':
+            return False
+        if action == 'resume' and self.job['state'] != 'paused':
+            return False
+        if action != 'resume':
+            self.job = new_job(action)
+        self.job.update(state='running', reason='', current='', bytes=0, size=0, part=0, parts=0)
+        self.stop.clear()
+        self.task = asyncio.create_task(self.run(services, cookie, proxy))
+        return True
+
+    async def shutdown(self):
+        await self.uploads.shutdown()
+        if self.task and not self.task.done():
+            self.task.cancel()
+            await asyncio.gather(self.task, return_exceptions=True)
+
+    async def pace(self, seconds):
+        delay = self.last_request + seconds - time.monotonic()
+        if delay > 0 and not self.stop.is_set():
+            with suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(self.stop.wait(), delay)
+        if self.stop.is_set():
+            raise CollectionPausedError('manual')
+        self.last_request = time.monotonic()
+
+    async def run(self, services, cookie, proxy):
+        job = self.job
+        root = Path(services.settings_config.get_video_save_path()) / '抖音收藏'
+        headers = {'User-Agent': REAL_UA, 'Referer': 'https://www.douyin.com/'}
+        reason = 'interrupted'
+        stop_at = ''
+        baseline_loaded = False
+        try:
+            await asyncio.to_thread(self.ledger.save, dict(job))
+            async with collection_pages(cookie, proxy) as fetch, httpx.AsyncClient(
+                headers=headers, timeout=45, follow_redirects=True, proxy=proxy or None
+            ) as client:
+                while True:
+                    await self.pace(5)
+                    if self.stop.is_set():
+                        raise CollectionPausedError('manual')
+
+                    async def reserve_slot():
+                        async with services.recording_manager.platform_slot('douyin', priority=False):
+                            return None
+
+                    future = services.run_coro(reserve_slot())
+                    if future is None:
+                        raise CollectionPausedError('unavailable')
+                    if isinstance(future, asyncio.Future):
+                        await future
+                    else:
+                        await asyncio.wrap_future(future)
+                    if self.stop.is_set():
+                        raise CollectionPausedError('manual')
+                    owner, items, cursor = await fetch(job['cursor'])
+                    if job['owner'] and job['owner'] != owner:
+                        raise CollectionPausedError('account_changed')
+                    job['owner'] = owner
+                    if job['mode'] == 'incremental' and not baseline_loaded:
+                        baseline_loaded = True
+                        stop_at = await asyncio.to_thread(self.ledger.baseline, owner)
+                        if not stop_at:
+                            job['mode'] = 'full'
+                    first_page = job['pages'] == 0 and job['cursor'] == '0'
+                    if first_page and items:
+                        job['head'] = ids_of(items)[0]
+                    if await self.process_page(client, root, items, stop_at) or cursor is None:
+                        break
+                    job.update(cursor=cursor, seen=[], pages=job['pages'] + 1)
+                    await asyncio.to_thread(self.ledger.save, dict(job))
+            job.update(state='completed', pages=job['pages'] + 1, current='', reason='')
+            reason = ''
+        except CollectionPausedError as exc:
+            reason = str(exc)
+        except (OSError, sqlite3.Error) as exc:
+            logger.warning(f'Collection storage error: {type(exc).__name__}')
+            reason = 'storage'
+        except httpx.HTTPError:
+            reason = 'network'
+        except Exception as exc:
+            logger.error(f'Collection sync stopped: {type(exc).__name__}')
+            reason = 'invalid_response'
+        finally:
+            if reason:
+                job.update(state='paused', reason=reason)
+            try:
+                await asyncio.to_thread(self.ledger.save, dict(job))
+            except (OSError, sqlite3.Error):
+                job.update(state='paused', reason='storage')
+                reason = 'storage'
+            if reason in ('rate_limited', 'network', 'login_required', 'invalid_response', 'storage'):
+                await self.notify_pause(reason)
+
+    async def process_page(self, client, root, items, stop_at=''):
+        job = self.job
+        ids = ids_of(items)
+        if any(not id.isdecimal() or len(id) > 30 for id in ids):
+            raise CollectionPausedError('invalid_response')
+        known = await asyncio.to_thread(self.ledger.completed, ids)
+        for id, item in zip(ids, items):
+            if self.stop.is_set():
+                raise CollectionPausedError('manual')
+            if stop_at and id == stop_at:
+                return True
+            if id in job['seen']:
+                continue
+            record = None
+            if id in known:
+                result = 'skipped'
+            else:
+                record = await self.download_item(client, root, id, item)
+                result = 'downloaded' if record else 'failed'
+            job['failure_streak'] = job.get('failure_streak', 0) + 1 if result == 'failed' else 0
+            if job['failure_streak'] >= 3:
+                job['failure_streak'] = 0
+                job['failed'] += 1
+                job['scanned'] += 1
+                raise CollectionPausedError('invalid_response')
+            updated = dict(job, seen=[*job['seen'], id], current='', size=0, bytes=0, part=0, parts=0,
+                           scanned=job['scanned'] + 1)
+            updated[result] += 1
+            await asyncio.to_thread(self.ledger.save, updated, record)
+            job.update(updated)
+            if record:
+                self.uploads.wake.set()
+        return False
+
+    async def download_item(self, client, root, id, item):
+        urls = media_urls(item)
+        if not urls:
+            return None
+        title = str(item.get('desc') or '')[:300]
+        author = str((item.get('author') or {}).get('nickname') or '')[:100]
+        images = bool(item.get('images'))
+        done = await asyncio.to_thread(self.ledger.parts, id)
+        paths = []
+        for index, url in enumerate(urls, 1):
+            if index in done:
+                existing = await asyncio.to_thread(lambda i=index: list((root / id).glob(f'{i:03}.*')))
+                if len(existing) == 1 and existing[0].suffix in ('.jpg', '.png', '.webp', '.gif', '.avif', '.heic'):
+                    paths.append(existing[0])
+                    continue
+            await self.pace(3)
+            self.job.update(current=title or id, part=index, parts=len(urls), bytes=0, size=0)
+            dest = root / id / (f'{index:03}' if images else id)
+            saved = await self.download_file(client, url, dest, images)
+            if not saved:
+                return None
+            paths.append(saved)
+            if index < len(urls):
+                await asyncio.to_thread(self.ledger.add_part, id, index)
+        return (id, title, author, 'images' if images else 'video', len(urls), int(time.time())), paths
+
+    async def download_file(self, client, url, dest, images):
+        async with client.stream('GET', url) as response:
+            if response.status_code in (404, 410):
+                return False
+            check_status(response.status_code)
+            size = int(response.headers.get('content-length') or 0)
+            self.job['size'] = size
+            await asyncio.to_thread(dest.parent.mkdir, parents=True, exist_ok=True)
+            temp = dest.with_suffix('.part')
+            try:
+                suffix = None
+                header = b''
+                async with aiofiles.open(temp, 'wb') as out:
+                    async for chunk in response.aiter_bytes(256 * 1024):
+                        if self.stop.is_set():
+                            raise CollectionPausedError('manual')
+                        if suffix is None:
+                            header += chunk
+                            if len(header) >= 12:
+                                suffix = extension(header, images)
+                        await out.write(chunk)
+                        self.job['bytes'] += len(chunk)
+                if suffix is None and self.job['bytes']:
+                    raise ValueError('Incomplete media header')
+                if suffix is None or (size and self.job['bytes'] != size):
+                    raise CollectionPausedError('network')
+                return await asyncio.to_thread(temp.replace, dest.with_suffix(suffix))
+            finally:
+                await asyncio.to_thread(temp.unlink, missing_ok=True)

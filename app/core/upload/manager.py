@@ -93,6 +93,13 @@ class UploadManager:
         conn.row_factory = sqlite3.Row
         return conn
 
+    def active_files(self) -> set[str]:
+        """Files still needed by any publishing channel, including paused jobs."""
+        marks = ','.join('?' for _ in _ACTIVE_STATUSES)
+        with self._connect() as conn:
+            rows = conn.execute(f'SELECT files_json FROM upload_jobs WHERE status IN ({marks})', _ACTIVE_STATUSES)
+            return {path for row in rows for path in json.loads(row['files_json'])}
+
     def _init_db(self) -> None:
         with self._connect() as conn:
             conn.execute(

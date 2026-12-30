@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
@@ -102,6 +103,39 @@ async def _dispatch(services, coro):
 def _slot(services):
     manager = services.recording_manager
     return lambda: manager.platform_slot(_PLATFORM_KEY)
+
+
+@router.get("/collections")
+async def collections_status(
+    offset: int = Query(0, ge=0, le=1_000_000_000),
+    limit: int = Query(20, ge=1, le=100),
+    user: str = Depends(get_current_user),
+    services=Depends(get_services),
+):
+    return await services.collections.status(offset, limit)
+
+
+@router.post("/collections/{action}")
+async def collections_action(
+    action: Literal["full", "incremental", "pause", "resume"],
+    user: str = Depends(get_current_user),
+    services=Depends(get_services),
+):
+    cookie, proxy = _douyin_context(services, require_cookie=action != "pause")
+    if not services.collections.action(action, services, cookie, proxy):
+        raise HTTPException(status_code=409, detail="err.collectionConflict")
+    return {"ok": True}
+
+
+@router.post("/collections/upload/{action}")
+async def collection_upload_action(
+    action: Literal["enable", "pause", "resume"],
+    user: str = Depends(get_current_user),
+    services=Depends(get_services),
+):
+    if not await services.collections.uploads.action(action):
+        raise HTTPException(status_code=409, detail="err.collectionConflict")
+    return {"ok": True}
 
 
 @router.get("/following/self")

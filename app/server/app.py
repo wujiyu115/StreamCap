@@ -7,6 +7,8 @@ from fastapi import FastAPI
 from fastapi.responses import FileResponse
 
 from ..auth.auth_manager import AuthManager
+from ..core.collection_downloads import CollectionDownloads
+from ..core.live_uploads import LiveUploads
 from ..core.pose.pose_task_manager import PoseTaskManager
 from ..core.runtime.backend_services import BackendServices
 from ..core.upload import UploadManager
@@ -54,10 +56,15 @@ def create_app(run_path: str | None = None) -> FastAPI:
         cookie_health = CookieHealthMonitor(run_path, services.settings_config)
         services.cookie_health = cookie_health
         cookie_health.start()
+        services.collections = CollectionDownloads(run_path, services.settings_config)
+        services.live_uploads = LiveUploads(services)
+        services.collections.uploads.start()
         services.start_background_loop()
         logger.info(f"StreamCap server started (run_path={run_path})")
         yield
 
+        await services.live_uploads.shutdown()
+        await services.collections.shutdown()
         pose_task_manager.shutdown()
         upload_manager.shutdown()
         cookie_health.shutdown()

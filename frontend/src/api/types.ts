@@ -334,6 +334,57 @@ export interface PoseTaskState {
     log_size?: number
 }
 
+export type CollectionMode = "full" | "incremental"
+
+export interface CollectionUpload {
+    state: "disabled" | "idle" | "uploading" | "paused" | "retrying"
+    ready: boolean
+    reason: "" | "manual" | "unavailable" | "transfer" | "verification" | "local" | "storage"
+    attempts: number
+    retry_at: number
+    pending: number
+    uploaded: number
+    current: string
+    bytes: number
+    size: number
+    stage: "" | "uploading" | "verifying" | "cleanup"
+    queue: Array<{ id: string; title: string }>
+}
+
+export interface LiveUpload extends Omit<CollectionUpload, "state" | "reason"> {
+    state: Exclude<CollectionUpload["state"], "disabled"> | "scanning"
+    reason: CollectionUpload["reason"] | "interrupted"
+    skipped: number
+}
+
+export interface DouyinCollections {
+    state: "idle" | "running" | "pausing" | "paused" | "completed"
+    mode: CollectionMode
+    reason: "" | "login_required" | "rate_limited" | "network" | "storage" | "invalid_response"
+        | "interrupted" | "manual" | "account_changed" | "unavailable"
+    pages: number
+    scanned: number
+    downloaded: number
+    skipped: number
+    failed: number
+    current: string
+    part: number
+    parts: number
+    bytes: number
+    size: number
+    total: number
+    upload: CollectionUpload
+    history: Array<{
+        id: string
+        title: string
+        author: string
+        kind: "video" | "images"
+        files: number
+        completed_at: number
+        upload_status: "local" | "pending" | "uploading" | "uploaded" | "failed"
+    }>
+}
+
 /** 抖音关注列表：账号信息 */
 export interface DouyinSelfProfile {
     sec_uid: string

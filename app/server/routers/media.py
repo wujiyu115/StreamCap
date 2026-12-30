@@ -5,6 +5,7 @@ import mimetypes
 import os
 from email.utils import formatdate
 from pathlib import Path
+from typing import Literal
 
 import aiofiles
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -84,6 +85,22 @@ async def _send_range(path: Path, start: int, end: int):
 
 def _root(services) -> str:
     return services.settings_config.get_video_save_path()
+
+
+@router.get("/live-uploads")
+async def live_upload_status(user: str = Depends(get_current_user), services=Depends(get_services)):
+    return await services.live_uploads.status()
+
+
+@router.post("/live-uploads/{action}")
+async def live_upload_action(
+    action: Literal["start", "pause", "resume"],
+    user: str = Depends(get_current_user),
+    services=Depends(get_services),
+):
+    if not await services.live_uploads.action(action):
+        raise HTTPException(status_code=409, detail="err.collectionConflict")
+    return {"ok": True}
 
 
 @router.get("/tree")

@@ -23,7 +23,7 @@ class NotificationService:
                 response.raise_for_status()
                 return response.json()
         except Exception as e:
-            logger.info(f"Push failed, push address: {url},  Error message: {e}")
+            logger.info(f"Push failed: {type(e).__name__}")
             return {"error": str(e)}
 
     async def send_to_dingtalk(
@@ -151,7 +151,7 @@ class NotificationService:
                 results["success"].append(_api)
             else:
                 results["error"].append(_api)
-                logger.info(f"Bark push failed, push address: {_api},  Failure message: {json_data.get('message')}")
+                logger.info("Bark push failed")
         return results
 
     async def send_to_ntfy(

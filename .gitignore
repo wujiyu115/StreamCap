@@ -89,6 +89,8 @@ ipython_config.py
 /config/cookies.json
 /config/bilibili/
 /config/uploads.sqlite3*
+/config/douyin_collections.sqlite3*
+/config/rclone-115.conf*
 /config/cookie_health.json*
 /qrcode.png
 /config/web_auth.json

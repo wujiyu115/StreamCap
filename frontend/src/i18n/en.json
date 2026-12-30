@@ -30,6 +30,7 @@
         "analytics": "Analytics",
         "settings": "Settings",
         "about": "About",
+        "collections": "Collections",
         "following": "Live"
     },
     "login": {
@@ -252,7 +253,23 @@
         "uploadQueued": "Queued {queued} file(s) — skipped {uploaded} uploaded, {pending} already queued",
         "uploadAllSkipped": "Selected files were already uploaded or queued — nothing new added",
         "uploadAction": "Start upload",
-        "uploadRateLimitedChannel": "rate limited"
+        "uploadRateLimitedChannel": "rate limited",
+        "liveUpload": "115 live upload",
+        "liveUploadRunOnce": "Run once",
+        "liveUploadRunAgain": "Run again",
+        "liveUploadConfirm": "Scan only the 抖音直播 folder under the recording directory. Keep relative paths under 115:抖音直播/. Skip files modified in the last minute, in use or being processed. Read each remote file back and verify it before deleting the local copy. After 3 consecutive failures, pause and notify via Bark as configured. No automatic scans are scheduled.",
+        "liveUploadReplaceConfirm": "A new scan replaces the unfinished batch and keeps all files awaiting upload.",
+        "liveUploadHint": "Closing this dialog keeps uploads running. Pausing waits for the current file to finish. A server restart pauses unfinished batches.",
+        "liveUploadFiles": {
+            "pending": "Files left",
+            "uploaded": "Files uploaded this batch",
+            "skipped": "Skipped last scan",
+            "queue": "Pending files · {count} (first 10 shown)"
+        },
+        "liveUploadReason": {
+            "manual": "Pause requested. No more files will upload after the current file finishes.",
+            "storage": "Couldn’t scan the recording folder or clean up local files. Check the path and permissions."
+        }
     },
     "pose": {
         "title": "Pose processing",
@@ -555,6 +572,7 @@
         "download": "Download"
     },
     "err": {
+        "collectionConflict": "The task has changed or is unavailable. Refresh and check its status.",
         "accessDenied": "Access denied",
         "notFound": "Not found",
         "authRequired": "Authentication required",
@@ -596,6 +614,90 @@
         "douyinWriteRateLimited": "Rate limited by Douyin — wait a few minutes and retry",
         "douyinLoginInProgress": "A QR sign-in is in progress — wait for it to finish, then unfollow",
         "douyinFollowFailed": "Follow failed — Douyin rejected the request. Try again later"
+    },
+    "collections": {
+        "title": "Douyin collection downloads",
+        "full": "Full download",
+        "incremental": "Incremental download",
+        "pause": "Pause",
+        "resume": "Resume",
+        "replaceCheckpoint": "Starting over will replace your saved progress. Previously downloaded posts will still be skipped. Start over?",
+        "state": {
+            "idle": "Idle",
+            "running": "Downloading",
+            "pausing": "Pausing",
+            "paused": "Paused",
+            "completed": "Completed"
+        },
+        "reason": {
+            "login_required": "Sign in to Douyin or update your cookie in Settings, then resume.",
+            "rate_limited": "Douyin has limited requests. Wait a while, then select Resume. Downloads won’t restart automatically.",
+            "network": "Connection failed. Check your network, then resume.",
+            "storage": "Couldn’t save files. Check available space and folder permissions.",
+            "invalid_response": "Douyin returned an unexpected response. Try again later.",
+            "interrupted": "The download was interrupted. Resume to continue where you left off.",
+            "manual": "Progress saved. Resume whenever you’re ready.",
+            "account_changed": "Your Douyin account has changed. Switch back to the original account to resume, or start over.",
+            "unavailable": "Collection downloads are unavailable. Try again later."
+        },
+        "pages": "Pages scanned",
+        "scanned": "Posts scanned",
+        "downloaded": "Downloaded this run",
+        "skipped": "Skipped",
+        "failed": "Failed",
+        "part": "File {part} of {parts}",
+        "modesHint": "Full downloads scan all saved posts. Incremental downloads start with the newest and stop at the first post from the last successful sync. Until a sync finishes without failures, all posts are scanned. Failed runs keep the previous stopping point.",
+        "skipHint": "Both modes skip previously downloaded posts even if you delete the local files. Pausing saves your progress.",
+        "history": "Download history",
+        "total": "Total downloaded posts · {count}",
+        "empty": "No posts downloaded yet",
+        "video": "Video",
+        "images": "Images",
+        "files": "Files · {count}",
+        "upload": {
+            "title": "115 upload queue",
+            "enable": "Enable upload",
+            "pause": "Pause upload",
+            "resume": "Resume upload",
+            "enableConfirm": "Only local collections with a complete manifest, plus future downloads, will upload automatically to 115:抖音收藏/<ID>/. Local files are cleaned up only after each file is verified, and history is kept. After 3 consecutive failures uploads pause and notify via the Bark settings. Enable uploads?",
+            "notReady": "Uploads need rclone installed and a prepared config/rclone-115.conf with a [115] remote.",
+            "pauseHint": "Pausing waits for the current item to finish transferring.",
+            "pending": "Pending",
+            "uploaded": "Uploaded",
+            "attempts": "Consecutive failures",
+            "retryAt": "Next retry: {time}",
+            "queue": "Pending uploads · {count}",
+            "failedRecent": "Failed uploads · {count}",
+            "stage": {
+                "uploading": "Uploading",
+                "verifying": "Verifying",
+                "cleanup": "Cleaning up"
+            },
+            "state": {
+                "disabled": "Disabled",
+                "idle": "Ready",
+                "uploading": "Uploading",
+                "paused": "Paused",
+                "retrying": "Retrying",
+                "scanning": "Scanning"
+            },
+            "reason": {
+                "manual": "Uploads are paused. Resume whenever you’re ready.",
+                "unavailable": "Uploads are unavailable. Check rclone and the 115 config.",
+                "transfer": "Transfer failed. Check the 115 connection.",
+                "verification": "File verification failed. The local copy was kept.",
+                "local": "Local file is missing or unreadable.",
+                "storage": "Couldn’t clean up local files. Check available space and folder permissions.",
+                "interrupted": "Upload interrupted. The unfinished batch is paused."
+            },
+            "status": {
+                "local": "Local only",
+                "pending": "Pending upload",
+                "uploading": "Uploading",
+                "uploaded": "Uploaded",
+                "failed": "Upload failed"
+            }
+        }
     },
     "following": {
         "title": "Live",

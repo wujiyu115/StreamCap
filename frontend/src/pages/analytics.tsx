@@ -19,6 +19,7 @@ import { analyticsApi } from "@/api"
 import { Badge } from "@/components/ui/badge"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { useI18n } from "@/i18n"
+import { fmtBytes } from "@/lib/utils"
 import type { AnalyticsOverview } from "@/api/types"
 
 /** 时间范围选项；0 = 全部（后端从最早一条数据起算） */
@@ -147,17 +148,6 @@ const StreamerHoursRow = memo(function StreamerHoursRow({
         </div>
     )
 })
-
-function fmtBytes(bytes: number): string {
-    const units = ["KB", "MB", "GB", "TB"]
-    if (bytes < 1024) return `${bytes} B`
-    let size = bytes / 1024
-    for (const unit of units) {
-        if (size < 1024 || unit === "TB") return `${size.toFixed(1)} ${unit}`
-        size /= 1024
-    }
-    return `${size.toFixed(1)} TB`
-}
 
 function fmtClock(ts: number | null): string {
     if (!ts) return "-"

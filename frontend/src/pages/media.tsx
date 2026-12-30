@@ -34,6 +34,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { formatTimestamp } from "@/components/status"
 import { PlayerDialog } from "@/components/player-dialog"
+import { LiveUploadDialog } from "@/components/live-upload-dialog"
 import { PoseTaskPanel } from "@/components/pose-task-panel"
 import { useVideoMeta } from "@/hooks/use-video-meta"
 import { useI18n , translateError } from "@/i18n"
@@ -437,6 +438,7 @@ export default function MediaPage() {
                         <UploadCloud className="h-4 w-4" />
                         <span className="hidden sm:inline">{t("media.batchUpload")}</span>
                     </Button>
+                    <LiveUploadDialog onFilesChanged={invalidate} />
                     <Button
                         variant="outline"
                         size="sm"
