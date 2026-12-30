@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import json
 import os
+import re
 import shutil
 import sqlite3
 import time
@@ -11,6 +12,7 @@ from contextlib import closing, suppress
 from pathlib import Path
 
 from ..utils.logger import logger
+from ..utils.utils import clean_name
 
 RETRY_DELAYS = (60, 300)
 SCHEMA = '''
@@ -28,6 +30,14 @@ SCHEMA = '''
 
 class ArchiveError(Exception):
     pass
+
+
+def author_folder(author):
+    # Leave room for four-byte characters and keep numeric names distinct from legacy work IDs.
+    name = clean_name(re.sub(r'[\x00-\x1f\x7f]', '_', author or ''), '未知博主', remove_emoji=False)[:60]
+    if name.isdecimal() or name.upper() in ('CON', 'PRN', 'AUX', 'NUL') or re.fullmatch(r'(?i)(com|lpt)\d', name):
+        return f'博主_{name}'
+    return name
 
 
 def file_digest(path):
@@ -132,7 +142,7 @@ class RcloneQueue:
 
     def _next(self):
         with closing(self.ledger.connect()) as db:
-            return db.execute(f'''SELECT u.*, {self.title_column} AS title FROM {self.source}
+            return db.execute(f'''SELECT *, {self.title_column} AS title FROM {self.source}
                                   WHERE u.uploaded=0 ORDER BY u.rowid LIMIT 1''').fetchone()
 
     async def run(self):
@@ -237,7 +247,9 @@ class CollectionUploads(RcloneQueue):
     async def archive(self, row):
         folder = Path(row['folder'])
         files = json.loads(row['manifest'])
-        if folder.is_symlink() or folder.parent.is_symlink() or folder.name != row['id'] or not files:
+        remote = f"115:抖音收藏/{author_folder(row['author'])}/{row['id']}"
+        if (folder.is_symlink() or folder.parent.is_symlink() or folder.name != row['id']
+                or not row['id'].isdecimal() or not files):
             raise ArchiveError('local')
         for name, size, digest in files:
             if Path(name).name != name or not size:
@@ -245,7 +257,7 @@ class CollectionUploads(RcloneQueue):
             path = folder / name
             if not row['verified']:
                 await asyncio.to_thread(check_local, path, size, digest)
-                await self.copy_verified(path, f"115:抖音收藏/{row['id']}/{name}", size, digest)
+                await self.copy_verified(path, f'{remote}/{name}', size, digest)
         # Persist the receipt before unlinking. A restart during cleanup must not require the missing sources.
         if not row['verified']:
             await asyncio.to_thread(self._verified, row['id'])

@@ -8,8 +8,16 @@ from app.core import collection_uploads as uploads
 from app.core.collection_downloads import CollectionDownloads, NotificationService
 
 
-def enqueue(manager, root, ident='101', names=('101.mp4',)):
-    folder = root / '抖音收藏' / ident
+@pytest.mark.parametrize(('author', 'folder'), [
+    ('🍑小桃子', '🍑小桃子'), ('../A/B\\C', 'A_B_C'), ('..', '未知博主'), ('', '未知博主'),
+    ('123', '博主_123'), ('CON', '博主_CON'), ('a\x00b', 'a_b'), ('🎂' * 100, '🎂' * 60),
+])
+def test_author_folder(author, folder):
+    assert uploads.author_folder(author) == folder
+
+
+def enqueue(manager, root, ident='101', names=('101.mp4',), legacy=False):
+    folder = root / '抖音收藏' / ('' if legacy else 'Author') / ident
     folder.mkdir(parents=True)
     paths = [folder / name for name in names]
     for path in paths:
@@ -36,7 +44,7 @@ def test_sequential_gallery_cleanup_and_independent_history(tmp_path, monkeypatc
         paths = enqueue(manager, tmp_path, '123', ('001.png', '002.png'))
         keep = paths[0].parent / 'notes.txt'
         keep.write_text('do not archive')
-        paths += enqueue(manager, tmp_path, '456', ('456.mp4',))
+        paths += enqueue(manager, tmp_path, '456', ('456.mp4',), legacy=True)
         calls = []
 
         async def fake_rclone(command, *args, digest=None):
@@ -50,7 +58,8 @@ def test_sequential_gallery_cleanup_and_independent_history(tmp_path, monkeypatc
         assert not await worker.action('enable')
         await wait_until(lambda: worker._next() is None)
         await manager.shutdown()
-        assert calls == [(cmd, f'115:抖音收藏/{p.parent.name}/{p.name}') for p in paths for cmd in ('copyto', 'cat')]
+        assert calls == [(cmd, f'115:抖音收藏/Author/{p.parent.name}/{p.name}')
+                         for p in paths for cmd in ('copyto', 'cat')]
         assert not any(p.exists() for p in paths)
         assert keep.exists()
         restarted = CollectionDownloads(tmp_path)

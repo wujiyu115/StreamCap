@@ -14,16 +14,18 @@ COLLECTION_URL = f'https://www.douyin.com{COLLECTION_PATH}?{urlencode(WEB_DEVICE
 
 
 class CollectionPausedError(Exception):
-    pass
+    def __init__(self, reason, detail=''):
+        super().__init__(reason)
+        self.detail = detail
 
 
 def check_status(status):
-    if status in (403, 429):
+    if status in (403, 429, 444):
         raise CollectionPausedError('rate_limited')
     if status == 401:
         raise CollectionPausedError('login_required')
     if status != 200:
-        raise CollectionPausedError('network')
+        raise CollectionPausedError('network', f'HTTP {status}')
 
 
 def parse_page(status, text, cursor):
@@ -99,7 +101,14 @@ async def collection_pages(cookie, proxy):
                     }''', [COLLECTION_URL, cursor])
                     return parse_page(status, body, cursor)
 
-                yield fetch
+                async def fetch_page(cursor):
+                    # Translate Playwright failures before the caller leaves the browser context.
+                    try:
+                        return await fetch(cursor)
+                    except Error as exc:
+                        raise CollectionPausedError('network', type(exc).__name__) from None
+
+                yield fetch_page
             finally:
                 await browser.close()
     except Error as exc:

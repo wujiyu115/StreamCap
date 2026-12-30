@@ -12,9 +12,11 @@ import httpx
 
 from ..messages.notification_service import NotificationService
 from ..utils.logger import logger
-from .collection_uploads import SCHEMA, CollectionUploads, manifest_for
+from .collection_uploads import SCHEMA, CollectionUploads, author_folder, manifest_for
 from .platforms.douyin_collections import CollectionPausedError, check_status, collection_pages, media_urls
 from .platforms.douyin_login import REAL_UA
+
+RETRY_DELAYS = (10, 30, 60)
 
 
 def ids_of(items):
@@ -94,6 +96,29 @@ class Ledger:
                                  LEFT JOIN collection_uploads u ON u.id=h.id
                                  ORDER BY h.rowid DESC LIMIT ? OFFSET ?''', (limit, offset))
             return {'total': total, 'history': [dict(r) for r in rows]}
+
+
+IMAGE_SUFFIXES = ('.jpg', '.png', '.webp', '.gif', '.avif', '.heic')
+
+
+def work_folder(root, author, ident, done):
+    folder = root / author_folder(author) / ident
+    if root.is_symlink() or folder.parent.is_symlink() or folder.is_symlink():
+        raise OSError('Unsafe collection folder')
+    # Only look for old layouts on a partial gallery, never during a normal full scan.
+    if done:
+        stems = {f'{index:03}' for index in done}
+        for source in [root / ident, *root.glob(f'*/{ident}')]:
+            if source == folder or source.is_symlink() or source.parent.is_symlink():
+                continue
+            for path in source.glob('*'):
+                if (path.suffix not in IMAGE_SUFFIXES or path.stem not in stems
+                        or path.is_symlink() or not path.is_file()):
+                    continue
+                folder.mkdir(parents=True, exist_ok=True)
+                if not (folder / path.name).exists():
+                    path.rename(folder / path.name)
+    return folder
 
 
 def extension(chunk, images):
@@ -178,14 +203,36 @@ class CollectionDownloads:
             self.task.cancel()
             await asyncio.gather(self.task, return_exceptions=True)
 
-    async def pace(self, seconds):
-        delay = self.last_request + seconds - time.monotonic()
+    async def _wait(self, delay):
         if delay > 0 and not self.stop.is_set():
             with suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(self.stop.wait(), delay)
         if self.stop.is_set():
             raise CollectionPausedError('manual')
+
+    async def pace(self, seconds):
+        await self._wait(self.last_request + seconds - time.monotonic())
         self.last_request = time.monotonic()
+
+    async def _retry_network(self, stage, operation, *args):
+        for attempt, delay in enumerate((*RETRY_DELAYS, 0), 1):
+            try:
+                return await operation(*args)
+            except CollectionPausedError as exc:
+                if str(exc) != 'network':
+                    raise
+                detail = exc.detail or 'network'
+            except httpx.HTTPError as exc:
+                detail = type(exc).__name__
+            job = self.job
+            logger.warning(
+                f'Collection {stage} page={job["pages"] + 1} item={job["scanned"] + 1} '
+                f'part={job["part"]}/{job["parts"]} bytes={job["bytes"]}/{job["size"]} '
+                f'attempt={attempt} error={detail} retry_in={delay}s'
+            )
+            if not delay:
+                raise CollectionPausedError('network')
+            await self._wait(delay)
 
     async def run(self, services, cookie, proxy):
         job = self.job
@@ -199,15 +246,12 @@ class CollectionDownloads:
             async with collection_pages(cookie, proxy) as fetch, httpx.AsyncClient(
                 headers=headers, timeout=45, follow_redirects=True, proxy=proxy or None
             ) as client:
-                while True:
+                async def reserve_slot():
+                    async with services.recording_manager.platform_slot('douyin', priority=False):
+                        return None
+
+                async def fetch_page():
                     await self.pace(5)
-                    if self.stop.is_set():
-                        raise CollectionPausedError('manual')
-
-                    async def reserve_slot():
-                        async with services.recording_manager.platform_slot('douyin', priority=False):
-                            return None
-
                     future = services.run_coro(reserve_slot())
                     if future is None:
                         raise CollectionPausedError('unavailable')
@@ -217,7 +261,10 @@ class CollectionDownloads:
                         await asyncio.wrap_future(future)
                     if self.stop.is_set():
                         raise CollectionPausedError('manual')
-                    owner, items, cursor = await fetch(job['cursor'])
+                    return await fetch(job['cursor'])
+
+                while True:
+                    owner, items, cursor = await self._retry_network('list', fetch_page)
                     if job['owner'] and job['owner'] != owner:
                         raise CollectionPausedError('account_changed')
                     job['owner'] = owner
@@ -240,8 +287,6 @@ class CollectionDownloads:
         except (OSError, sqlite3.Error) as exc:
             logger.warning(f'Collection storage error: {type(exc).__name__}')
             reason = 'storage'
-        except httpx.HTTPError:
-            reason = 'network'
         except Exception as exc:
             logger.error(f'Collection sync stopped: {type(exc).__name__}')
             reason = 'invalid_response'
@@ -298,17 +343,18 @@ class CollectionDownloads:
         author = str((item.get('author') or {}).get('nickname') or '')[:100]
         images = bool(item.get('images'))
         done = await asyncio.to_thread(self.ledger.parts, id)
+        folder = await asyncio.to_thread(work_folder, root, author, id, done)
         paths = []
         for index, url in enumerate(urls, 1):
             if index in done:
-                existing = await asyncio.to_thread(lambda i=index: list((root / id).glob(f'{i:03}.*')))
-                if len(existing) == 1 and existing[0].suffix in ('.jpg', '.png', '.webp', '.gif', '.avif', '.heic'):
+                existing = await asyncio.to_thread(lambda i=index: list(folder.glob(f'{i:03}.*')))
+                if len(existing) == 1 and existing[0].suffix in IMAGE_SUFFIXES and not existing[0].is_symlink():
                     paths.append(existing[0])
                     continue
             await self.pace(3)
             self.job.update(current=title or id, part=index, parts=len(urls), bytes=0, size=0)
-            dest = root / id / (f'{index:03}' if images else id)
-            saved = await self.download_file(client, url, dest, images)
+            dest = folder / (f'{index:03}' if images else id)
+            saved = await self._retry_network('media', self.download_file, client, url, dest, images)
             if not saved:
                 return None
             paths.append(saved)
@@ -317,6 +363,7 @@ class CollectionDownloads:
         return (id, title, author, 'images' if images else 'video', len(urls), int(time.time())), paths
 
     async def download_file(self, client, url, dest, images):
+        self.job.update(bytes=0, size=0)
         async with client.stream('GET', url) as response:
             if response.status_code in (404, 410):
                 return False
@@ -328,7 +375,8 @@ class CollectionDownloads:
             try:
                 suffix = None
                 header = b''
-                async with aiofiles.open(temp, 'wb') as out:
+                await asyncio.to_thread(temp.unlink, missing_ok=True)
+                async with aiofiles.open(temp, 'xb') as out:
                     async for chunk in response.aiter_bytes(256 * 1024):
                         if self.stop.is_set():
                             raise CollectionPausedError('manual')
@@ -338,10 +386,10 @@ class CollectionDownloads:
                                 suffix = extension(header, images)
                         await out.write(chunk)
                         self.job['bytes'] += len(chunk)
-                if suffix is None and self.job['bytes']:
+                if not self.job['bytes'] or (size and self.job['bytes'] != size):
+                    raise CollectionPausedError('network', 'incomplete_body')
+                if suffix is None:
                     raise ValueError('Incomplete media header')
-                if suffix is None or (size and self.job['bytes'] != size):
-                    raise CollectionPausedError('network')
                 return await asyncio.to_thread(temp.replace, dest.with_suffix(suffix))
             finally:
                 await asyncio.to_thread(temp.unlink, missing_ok=True)

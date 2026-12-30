@@ -166,6 +166,12 @@ def setup(tmp_path, monkeypatch, pages, handler=None, cookie=COOKIE):
     monkeypatch.setattr(downloads.httpx, 'AsyncClient', client)
     manager = downloads.CollectionDownloads(str(tmp_path))
     manager.pace = lambda seconds: asyncio.sleep(0)
+    manager.delays = []
+
+    async def wait(seconds):
+        manager.delays.append(seconds)
+
+    manager._wait = wait
     manager.requests = requests
     manager.notified = []
 
@@ -185,8 +191,8 @@ def test_history_survives_deletion_and_incremental_stops_at_baseline(tmp_path, m
     assert status['failed'] == 0
     assert len(status['history']) == 2
     assert status['total'] == 2
-    video = tmp_path / 'media' / '抖音收藏' / '101' / '101.mp4'
-    photo = tmp_path / 'media' / '抖音收藏' / '201' / '001.webp'
+    video = tmp_path / 'media' / '抖音收藏' / '作者' / '101' / '101.mp4'
+    photo = tmp_path / 'media' / '抖音收藏' / '作者' / '201' / '001.webp'
     assert video.is_file()
     assert photo.is_file()
     assert list(video.parent.glob('*.part')) == []
@@ -205,8 +211,83 @@ def test_history_survives_deletion_and_incremental_stops_at_baseline(tmp_path, m
     assert manager.ledger.baseline('42') == '102'
 
 
+def test_media_retries_only_failed_photo_and_redacts_network_log(tmp_path, monkeypatch):
+    paths, logs = [], []
+    monkeypatch.setattr(downloads.logger, 'warning', logs.append)
+
+    def respond(request):
+        paths.append(request.url.path)
+        if request.url.path.endswith('/2.webp'):
+            attempt = paths.count(request.url.path)
+            if attempt == 1:
+                raise httpx.ReadTimeout('https://example.com/?token=SECRET')
+            if attempt == 2:
+                return httpx.Response(503)
+            if attempt == 3:
+                return httpx.Response(200, content=b'RIFFxxxxWEBP', headers={'Content-Length': '99'})
+        return httpx.Response(200, content=b'RIFFxxxxWEBP')
+
+    manager, svc, _, _ = setup(tmp_path, monkeypatch, [['301']], handler=respond)
+    execute(manager, 'full', svc)
+    assert manager.delays == [10, 30, 60]
+    assert paths == ['/301/1.webp'] + ['/301/2.webp'] * 4 + ['/301/3.webp']
+    assert manager.job['downloaded'] == 1
+    assert not manager.notified
+    assert len(logs) == 3
+    assert 'ReadTimeout' in logs[0]
+    assert '503' in logs[1]
+    assert '12/99' in logs[2]
+    assert all('part=2/3' in msg and 'SECRET' not in msg and 'https://' not in msg for msg in logs)
+
+
+@pytest.mark.parametrize(('status', 'reason'), [(401, 'login_required'), (403, 'rate_limited'), (429, 'rate_limited')])
+def test_media_restrictions_do_not_retry(tmp_path, monkeypatch, status, reason):
+    manager, svc, incoming, media = setup(tmp_path, monkeypatch, [['201']])
+    media['https://p3.douyinpic.com/201.webp'] = (status, b'')
+    execute(manager, 'full', svc)
+    assert len(incoming) == 1
+    assert manager.delays == []
+    assert manager.notified == [reason]
+
+
+def test_pause_interrupts_network_backoff(tmp_path, monkeypatch):
+    waiting = asyncio.Event()
+    manager, svc, incoming, media = setup(tmp_path, monkeypatch, [['201']])
+    media['https://p3.douyinpic.com/201.webp'] = httpx.ReadError('reset')
+
+    async def wait(seconds):
+        waiting.set()
+        await downloads.CollectionDownloads._wait(manager, seconds)
+
+    manager._wait = wait
+
+    async def run():
+        assert manager.action('full', svc, COOKIE, None)
+        await asyncio.wait_for(waiting.wait(), 2)
+        assert manager.action('pause', svc, COOKIE, None)
+        await asyncio.wait_for(manager.task, 1)
+
+    run_sync(run())
+    assert manager.job['reason'] == 'manual'
+    assert manager.notified == []
+    assert len(incoming) == 1
+
+
+def test_page_retries_use_same_cursor_and_platform_slot(tmp_path, monkeypatch):
+    manager, svc, incoming, _ = setup(tmp_path, monkeypatch, [
+        ['101'], collect.CollectionPausedError('network'), ['102'], httpx.ConnectError('offline'), ['103'],
+    ])
+    execute(manager, 'full', svc)
+    assert manager.requests == ['0', '123', '123', '123', '123']
+    assert manager.delays == [10, 10]
+    assert len(svc.recording_manager.calls) == 5
+    assert len(incoming) == manager.job['downloaded'] == 3
+    assert manager.job['state'] == 'completed'
+    assert manager.notified == []
+
+
 def test_gallery_resume_keeps_completed_part_and_removes_partial_file(tmp_path, monkeypatch):
-    photo = tmp_path / 'media' / '抖音收藏' / '201' / '001.webp'
+    photo = tmp_path / 'media' / '抖音收藏' / '作者' / '201' / '001.webp'
     manager, svc, incoming, media = setup(
         tmp_path, monkeypatch, [['201'], ['201']],
         handler=lambda _: httpx.Response(200, content=b'RIFFxxxxWEBP', headers={'content-length': '999'}),
@@ -215,6 +296,7 @@ def test_gallery_resume_keeps_completed_part_and_removes_partial_file(tmp_path, 
     assert manager.job['state'] == 'paused'
     assert manager.job['reason'] == 'network'
     assert manager.notified == ['network']
+    assert manager.delays == [10, 30, 60]
     assert not photo.exists()
     assert not list(photo.parent.glob('*.part'))
 
@@ -244,7 +326,7 @@ def test_manual_pause_leaves_no_partial_file_and_is_resumable(tmp_path, monkeypa
     )
     holder['manager'] = manager
     execute(manager, 'full', svc)
-    video = tmp_path / 'media' / '抖音收藏' / '101' / '101.mp4'
+    video = tmp_path / 'media' / '抖音收藏' / '作者' / '101' / '101.mp4'
     assert manager.job['state'] == 'paused'
     assert manager.job['reason'] == 'manual'
     assert manager.notified == []
@@ -273,7 +355,7 @@ def test_missing_media_marks_failed_and_keeps_old_baseline(tmp_path, monkeypatch
     assert status['downloaded'] == 1
     assert status['total'] == 1
     assert manager.ledger.baseline('42') == ''
-    assert not (tmp_path / 'media' / '抖音收藏' / '101').exists()
+    assert not (tmp_path / 'media' / '抖音收藏' / '作者' / '101').exists()
 
     manager, svc, _, _ = setup(tmp_path, monkeypatch, [['101', '102']])
     execute(manager, 'incremental', svc)
@@ -296,7 +378,7 @@ def test_gallery_records_completed_images_before_resume(tmp_path, monkeypatch):
     assert run_sync(manager.status(0, 20))['total'] == 0
     assert manager.ledger.baseline('42') == ''
     assert manager.ledger.parts('301') == {1}
-    kept = tmp_path / 'media' / '抖音收藏' / '301' / '001.webp'
+    kept = tmp_path / 'media' / '抖音收藏' / '作者' / '301' / '001.webp'
     assert kept.read_bytes() == b'RIFFxxxxWEBP'
 
     manager, svc, incoming, media = setup(tmp_path, monkeypatch, [['301']])
@@ -306,7 +388,36 @@ def test_gallery_records_completed_images_before_resume(tmp_path, monkeypatch):
     assert manager.notified == []
     assert manager.ledger.parts('301') == set()
     assert run_sync(manager.status(0, 20))['total'] == 1
-    assert len(list((tmp_path / 'media' / '抖音收藏' / '301').glob('*.webp'))) == 3
+    assert len(list(kept.parent.glob('*.webp'))) == 3
+
+
+@pytest.mark.parametrize('old_parent', ['', '原昵称'])
+def test_resume_old_gallery_moves_only_recorded_parts(tmp_path, monkeypatch, old_parent):
+    manager, svc, incoming, _ = setup(tmp_path, monkeypatch, [['301']])
+    root = tmp_path / 'media' / '抖音收藏'
+    old = root / old_parent / '301'
+    old.mkdir(parents=True)
+    (old / '001.webp').write_bytes(b'first')
+    (old / '099.webp').write_bytes(b'unrelated')
+    manager.ledger.add_part('301', 1)
+    execute(manager, 'full', svc)
+    new = root / '作者' / '301'
+    assert (new / '001.webp').read_bytes() == b'first'
+    assert (old / '099.webp').exists()
+    assert len(incoming) == 2
+    assert manager.uploads._next()['folder'] == str(new)
+    assert manager.job['downloaded'] == 1
+
+
+def test_author_symlink_does_not_redirect_download(tmp_path, monkeypatch):
+    manager, svc, incoming, _ = setup(tmp_path, monkeypatch, [['201']])
+    root = tmp_path / 'media' / '抖音收藏'
+    root.mkdir(parents=True)
+    (root / '作者').symlink_to(tmp_path, target_is_directory=True)
+    execute(manager, 'full', svc)
+    assert manager.job['reason'] == 'storage'
+    assert not incoming
+    assert not (tmp_path / '201').exists()
 
 
 def test_start_is_rejected_while_running_and_baseline_survives_restart(tmp_path, monkeypatch):
@@ -339,7 +450,7 @@ def test_incremental_resume_reads_old_baseline_from_saved_cursor(tmp_path, monke
     assert manager.ledger.baseline('42') == '101'
 
     manager, svc, _, _ = setup(
-        tmp_path, monkeypatch, [['103', '104'], collect.CollectionPausedError('network')]
+        tmp_path, monkeypatch, [['103', '104']] + [collect.CollectionPausedError('network')] * 4
     )
     execute(manager, 'incremental', svc)
     assert manager.job['state'] == 'paused'
@@ -514,6 +625,30 @@ def test_resume_nonzero_cursor_validates_first_response(monkeypatch, first_body,
     assert page.evaluate_cursors == []
 
 
+def test_playwright_failure_can_retry_inside_session(monkeypatch):
+    browser_page = FakePage(FakeResponse(200, page(['101'], cursor=0, has_more=0)))
+    patch_async_playwright(monkeypatch, browser_page)
+    error = sys.modules['playwright.async_api'].Error
+    attempts = []
+
+    async def goto(url, **kwargs):
+        attempts.append(url)
+        if len(attempts) == 1:
+            raise error('secret browser message')
+
+    browser_page.goto = goto
+
+    async def go():
+        async with collect.collection_pages(COOKIE, None) as fetch:
+            with pytest.raises(collect.CollectionPausedError, match='^network$') as err:
+                await fetch('0')
+            assert err.value.detail == 'FakePlaywrightError'
+            return await fetch('0')
+
+    assert asyncio.run(go())[0] == '42'
+    assert len(attempts) == 2
+
+
 def test_resume_nonzero_cursor_uses_saved_cursor_after_first_response(monkeypatch):
     page_response = FakePage(
         FakeResponse(200, page(['101'], cursor=987)),
@@ -545,8 +680,10 @@ def test_resume_nonzero_cursor_uses_saved_cursor_after_first_response(monkeypatc
     (httpx.ConnectError('offline'), 'network'),
 ])
 def test_notify_pause_for_fetch_errors(tmp_path, monkeypatch, error, reason):
-    manager, svc, _, _ = setup(tmp_path, monkeypatch, [error])
+    manager, svc, _, _ = setup(tmp_path, monkeypatch, [error] * 4)
     execute(manager, 'full', svc)
+    assert manager.delays == ([10, 30, 60] if reason == 'network' else [])
+    assert len(manager.requests) == (4 if reason == 'network' else 1)
     assert manager.job['state'] == 'paused'
     assert manager.job['reason'] == reason
     assert manager.notified == [reason]

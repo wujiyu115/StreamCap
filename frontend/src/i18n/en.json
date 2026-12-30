@@ -659,7 +659,7 @@
             "enable": "Enable upload",
             "pause": "Pause upload",
             "resume": "Resume upload",
-            "enableConfirm": "Only local collections with a complete manifest, plus future downloads, will upload automatically to 115:抖音收藏/<ID>/. Local files are cleaned up only after each file is verified, and history is kept. After 3 consecutive failures uploads pause and notify via the Bark settings. Enable uploads?",
+            "enableConfirm": "Only local collections with a complete manifest, plus future downloads, will upload automatically to 115:抖音收藏/<author>/<video or gallery ID>/. Local files are cleaned up only after each file is verified, and history is kept. After 3 consecutive failures uploads pause and notify via the Bark settings. Enable uploads?",
             "notReady": "Uploads need rclone installed and a prepared config/rclone-115.conf with a [115] remote.",
             "pauseHint": "Pausing waits for the current item to finish transferring.",
             "pending": "Pending",
