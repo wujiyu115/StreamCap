@@ -234,6 +234,53 @@ html[data-preview-toasts='rot'] [data-sonner-toaster][data-y-position='top'] [da
 }
 
 /* ── 媒体卡片视图（Frostcast 大图标模式）──────────────── */
+/* 和列表共用左右边界；窄屏第二行的直播上传占排序控件的两列。 */
+.media-toolbar {
+    grid-template-columns: minmax(96px, 2.25fr) repeat(3, minmax(0, 1fr)) minmax(54px, 1.12fr);
+}
+.media-toolbar > button {
+    min-width: 0;
+    padding-inline: 4px;
+}
+.media-toolbar > [role="combobox"] {
+    padding-inline: 10px;
+}
+.media-toolbar .media-live-upload {
+    grid-column: span 2;
+}
+.media-toolbar .media-label {
+    display: none;
+}
+@container (max-width: 319px) {
+    .media-toolbar {
+        grid-template-columns: minmax(84px, 2fr) repeat(3, minmax(0, 1fr)) minmax(46px, 1.1fr);
+        gap: 4px;
+    }
+    .media-toolbar > button {
+        gap: 4px;
+        font-size: 13px;
+    }
+    .media-toolbar > [role="combobox"] {
+        padding-inline: 6px;
+    }
+}
+@container (min-width: 610px) {
+    .media-toolbar {
+        grid-template-columns: minmax(110px, 2fr) repeat(4, 1fr) minmax(140px, 2.5fr) 1fr 1fr minmax(60px, 1.2fr);
+    }
+    .media-toolbar .media-live-upload {
+        grid-column: auto;
+    }
+}
+@container (min-width: 940px) {
+    .media-toolbar {
+        grid-template-columns: 2fr repeat(3, 1fr) repeat(5, auto);
+    }
+    .media-toolbar .media-label {
+        display: inline;
+    }
+}
+
 .media-grid {
     display: grid;
     gap: clamp(12px, 1.8vw, 18px);

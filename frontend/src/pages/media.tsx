@@ -368,106 +368,89 @@ export default function MediaPage() {
         <div className="flex min-h-0 flex-1 flex-col gap-4">
             <div className="shrink-0 space-y-2">
             {/* 统计与工具栏 */}
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2 [container-type:inline-size]">
                 <h1 className="text-xl font-bold">{t("media.title")}</h1>
                 {stats && (
                     <Badge variant="secondary">
                         {tf("media.stats", { files: stats.video_files, size: stats.total_size })}
                     </Badge>
                 )}
-                {/* 手机上按钮放不进一行，整组换行排成多行 */}
-                <div className="ml-auto flex w-full flex-col items-end gap-2 sm:w-auto sm:flex-row sm:flex-wrap sm:justify-end">
+                <div className="ml-auto flex items-center gap-2">
                     <Input
                         placeholder={t("media.searchDir")}
                         value={search}
                         onChange={(e) => setSearch(e.target.value)}
                         className="hidden w-44 md:block"
                     />
-                    <div className="flex w-full items-center justify-end gap-2 sm:w-auto">
-                        <Select
-                            value={sortBy}
-                            onValueChange={(v) => setSortBy(v as "name" | "mtime" | "size")}
-                        >
-                            <SelectTrigger className="h-9 w-[110px]" title={t("media.sortBy")}>
-                                <SelectValue />
-                            </SelectTrigger>
-                            <SelectContent>
-                                <SelectItem value="name">{t("media.columnName")}</SelectItem>
-                                <SelectItem value="mtime">{t("media.columnModified")}</SelectItem>
-                                <SelectItem value="size">{t("media.columnSize")}</SelectItem>
-                            </SelectContent>
-                        </Select>
-                        <button
-                            type="button"
-                            className={`flex h-8 w-8 items-center justify-center rounded-md border ${
-                                sortAsc ? "text-muted-foreground" : "bg-primary text-primary-foreground"
-                            }`}
-                            title={sortAsc ? t("media.sortDesc") : t("media.sortAsc")}
-                            onClick={() => setSortAsc((v) => !v)}
-                        >
-                            {sortAsc ? (
-                                <ArrowDownNarrowWide className="h-4 w-4" />
-                            ) : (
-                                <ArrowDownUp className="h-4 w-4" />
-                            )}
-                        </button>
-                    </div>
-                    <div className="flex gap-0.5 rounded-md border p-0.5">
-                        <button
-                            className={`rounded px-2 py-1 ${viewMode === "list" ? "bg-primary text-primary-foreground" : "text-muted-foreground"}`}
-                            title={t("media.listView")}
-                            onClick={() => setViewMode("list")}
-                        >
-                            <List className="h-4 w-4" />
-                        </button>
-                        <button
-                            className={`rounded px-2 py-1 ${viewMode === "grid" ? "bg-primary text-primary-foreground" : "text-muted-foreground"}`}
-                            title={t("media.gridView")}
-                            onClick={() => setViewMode("grid")}
-                        >
-                            <LayoutGrid className="h-4 w-4" />
-                        </button>
-                    </div>
-                    <div className="flex w-full flex-wrap items-center justify-end gap-2 sm:w-auto">
-                        <Button
-                            variant="outline"
-                            size="sm"
-                            disabled={selected.size === 0 || uploadMutation.isPending}
-                            onClick={() => setUploadOpen(true)}
-                            title={t("media.batchUpload")}
-                        >
-                            <UploadCloud className="h-4 w-4" />
-                            <span className="hidden sm:inline">{t("media.batchUpload")}</span>
-                        </Button>
-                        <LiveUploadDialog onFilesChanged={invalidate} />
-                        <Button
-                            variant="outline"
-                            size="sm"
-                            disabled={selected.size === 0 || poseMutation.isPending}
-                            onClick={submitPose}
-                        >
-                            <Sparkles className="h-4 w-4 text-purple-500" />
-                            <span className="hidden sm:inline">{t("media.poseSubmit")}</span>
-                        </Button>
-                        {/* 任务进度入口：与提交按钮区分（ghost+动态徽标），无任务时自动隐藏 */}
-                        <PoseTaskPanel />
-                        <Button variant="outline" size="sm" onClick={() => setCleanOpen(true)}>
-                            <Eraser className="h-4 w-4" />
-                            <span className="hidden sm:inline">{t("media.cleanSmall")}</span>
-                        </Button>
-                        <Button
-                            variant="destructive"
-                            size="sm"
-                            disabled={selected.size === 0}
-                            onClick={handleBatchDelete}
-                        >
-                            <Trash2 className="h-4 w-4" />
-                            <span className="hidden sm:inline">
-                                {t("media.batchDelete")} ({selected.size})
-                            </span>
-                            <span className="sm:hidden">{selected.size}</span>
-                        </Button>
-                    </div>
+                    <PoseTaskPanel />
+                </div>
+                <div className="media-toolbar grid w-full gap-2">
+                    <Select value={sortBy} onValueChange={(v) => setSortBy(v as "name" | "mtime" | "size")}>
+                        <SelectTrigger title={t("media.sortBy")}>
+                            <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                            <SelectItem value="name">{t("media.columnName")}</SelectItem>
+                            <SelectItem value="mtime">{t("media.columnModified")}</SelectItem>
+                            <SelectItem value="size">{t("media.columnSize")}</SelectItem>
+                        </SelectContent>
+                    </Select>
+                    <Button
+                        variant={sortAsc ? "outline" : "default"}
+                        title={sortAsc ? t("media.sortDesc") : t("media.sortAsc")}
+                        onClick={() => setSortAsc((v) => !v)}
+                    >
+                        {sortAsc ? <ArrowDownNarrowWide /> : <ArrowDownUp />}
+                    </Button>
+                    <Button
+                        variant={viewMode === "list" ? "default" : "outline"}
+                        aria-pressed={viewMode === "list"}
+                        title={t("media.listView")}
+                        onClick={() => setViewMode("list")}
+                    >
+                        <List />
+                    </Button>
+                    <Button
+                        variant={viewMode === "grid" ? "default" : "outline"}
+                        aria-pressed={viewMode === "grid"}
+                        title={t("media.gridView")}
+                        onClick={() => setViewMode("grid")}
+                    >
+                        <LayoutGrid />
+                    </Button>
+                    <Button
+                        variant="outline"
+                        disabled={selected.size === 0 || uploadMutation.isPending}
+                        onClick={() => setUploadOpen(true)}
+                        title={t("media.batchUpload")}
+                    >
+                        <UploadCloud />
+                        <span className="media-label">{t("media.batchUpload")}</span>
+                    </Button>
+                    <LiveUploadDialog onFilesChanged={invalidate} />
+                    <Button
+                        variant="outline"
+                        disabled={selected.size === 0 || poseMutation.isPending}
+                        onClick={submitPose}
+                        title={t("media.poseSubmit")}
+                    >
+                        <Sparkles className="text-purple-500" />
+                        <span className="media-label">{t("media.poseSubmit")}</span>
+                    </Button>
+                    <Button variant="outline" onClick={() => setCleanOpen(true)} title={t("media.cleanSmall")}>
+                        <Eraser />
+                        <span className="media-label">{t("media.cleanSmall")}</span>
+                    </Button>
+                    <Button
+                        variant="destructive"
+                        disabled={selected.size === 0}
+                        onClick={handleBatchDelete}
+                        title={t("media.batchDelete")}
+                    >
+                        <Trash2 />
+                        <span className="media-label">{t("media.batchDelete")}</span>
+                        {selected.size}
+                    </Button>
                 </div>
             </div>
 
