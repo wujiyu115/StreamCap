@@ -67,6 +67,12 @@ export const settingsApi = {
     getAccounts: () => api.get<{ accounts: Record<string, Record<string, string>> }>("/settings/accounts"),
     updateAccounts: (accounts: Record<string, Record<string, string>>) =>
         api.put<{ ok: boolean }>("/settings/accounts", { accounts }),
+    storage: () => api.get<import("./types").StorageSettings>("/settings/storage"),
+    updateStorage: (body: import("./types").StorageSettingsInput) =>
+        api.put<import("./types").StorageSettings>("/settings/storage", body),
+    /** 连接测试会做多次真实远端读写，给足 180s（默认 30s 不够） */
+    testStorage: (body: import("./types").StorageSettingsInput) =>
+        api.post<{ ok: true }>("/settings/storage/test", body, undefined, 180_000),
 }
 
 export const mediaApi = {

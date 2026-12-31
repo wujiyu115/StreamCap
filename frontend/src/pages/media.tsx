@@ -376,19 +376,19 @@ export default function MediaPage() {
                     </Badge>
                 )}
                 {/* 手机上按钮放不进一行，整组换行排成多行 */}
-                <div className="ml-auto flex flex-wrap items-center justify-end gap-1.5">
+                <div className="ml-auto flex w-full flex-col items-end gap-2 sm:w-auto sm:flex-row sm:flex-wrap sm:justify-end">
                     <Input
                         placeholder={t("media.searchDir")}
                         value={search}
                         onChange={(e) => setSearch(e.target.value)}
                         className="hidden w-44 md:block"
                     />
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex w-full items-center justify-end gap-2 sm:w-auto">
                         <Select
                             value={sortBy}
                             onValueChange={(v) => setSortBy(v as "name" | "mtime" | "size")}
                         >
-                            <SelectTrigger className="h-8 w-[110px]" title={t("media.sortBy")}>
+                            <SelectTrigger className="h-9 w-[110px]" title={t("media.sortBy")}>
                                 <SelectValue />
                             </SelectTrigger>
                             <SelectContent>
@@ -428,44 +428,46 @@ export default function MediaPage() {
                             <LayoutGrid className="h-4 w-4" />
                         </button>
                     </div>
-                    <Button
-                        variant="outline"
-                        size="sm"
-                        disabled={selected.size === 0 || uploadMutation.isPending}
-                        onClick={() => setUploadOpen(true)}
-                        title={t("media.batchUpload")}
-                    >
-                        <UploadCloud className="h-4 w-4" />
-                        <span className="hidden sm:inline">{t("media.batchUpload")}</span>
-                    </Button>
-                    <LiveUploadDialog onFilesChanged={invalidate} />
-                    <Button
-                        variant="outline"
-                        size="sm"
-                        disabled={selected.size === 0 || poseMutation.isPending}
-                        onClick={submitPose}
-                    >
-                        <Sparkles className="h-4 w-4 text-purple-500" />
-                        <span className="hidden sm:inline">{t("media.poseSubmit")}</span>
-                    </Button>
-                    {/* 任务进度入口：与提交按钮区分（ghost+动态徽标），无任务时自动隐藏 */}
-                    <PoseTaskPanel />
-                    <Button variant="outline" size="sm" onClick={() => setCleanOpen(true)}>
-                        <Eraser className="h-4 w-4" />
-                        <span className="hidden sm:inline">{t("media.cleanSmall")}</span>
-                    </Button>
-                    <Button
-                        variant="destructive"
-                        size="sm"
-                        disabled={selected.size === 0}
-                        onClick={handleBatchDelete}
-                    >
-                        <Trash2 className="h-4 w-4" />
-                        <span className="hidden sm:inline">
-                            {t("media.batchDelete")} ({selected.size})
-                        </span>
-                        <span className="sm:hidden">{selected.size}</span>
-                    </Button>
+                    <div className="flex w-full flex-wrap items-center justify-end gap-2 sm:w-auto">
+                        <Button
+                            variant="outline"
+                            size="sm"
+                            disabled={selected.size === 0 || uploadMutation.isPending}
+                            onClick={() => setUploadOpen(true)}
+                            title={t("media.batchUpload")}
+                        >
+                            <UploadCloud className="h-4 w-4" />
+                            <span className="hidden sm:inline">{t("media.batchUpload")}</span>
+                        </Button>
+                        <LiveUploadDialog onFilesChanged={invalidate} />
+                        <Button
+                            variant="outline"
+                            size="sm"
+                            disabled={selected.size === 0 || poseMutation.isPending}
+                            onClick={submitPose}
+                        >
+                            <Sparkles className="h-4 w-4 text-purple-500" />
+                            <span className="hidden sm:inline">{t("media.poseSubmit")}</span>
+                        </Button>
+                        {/* 任务进度入口：与提交按钮区分（ghost+动态徽标），无任务时自动隐藏 */}
+                        <PoseTaskPanel />
+                        <Button variant="outline" size="sm" onClick={() => setCleanOpen(true)}>
+                            <Eraser className="h-4 w-4" />
+                            <span className="hidden sm:inline">{t("media.cleanSmall")}</span>
+                        </Button>
+                        <Button
+                            variant="destructive"
+                            size="sm"
+                            disabled={selected.size === 0}
+                            onClick={handleBatchDelete}
+                        >
+                            <Trash2 className="h-4 w-4" />
+                            <span className="hidden sm:inline">
+                                {t("media.batchDelete")} ({selected.size})
+                            </span>
+                            <span className="sm:hidden">{selected.size}</span>
+                        </Button>
+                    </div>
                 </div>
             </div>
 

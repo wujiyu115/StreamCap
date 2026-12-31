@@ -8,7 +8,8 @@ from scripts import organize_collections as migration
 def test_organize_verified_only_skips_conflicts_and_is_repeatable(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     manager = CollectionDownloads(tmp_path)
-    root = migration.ROOT
+    root = '115:备份/收藏'
+    migration.CONFIG.write_text('[115]\ntype = webdav\nurl = https://example.com/dav\nsc_collection_dir = 备份/收藏\n')
     remote = {}
     with closing(manager.ledger.connect()) as db, db:
         for ident in ('101', '102', '103', '104'):
@@ -29,7 +30,8 @@ def test_organize_verified_only_skips_conflicts_and_is_repeatable(tmp_path, monk
             remote[dst] = remote.pop(src)
             moves.append((src, dst))
         elif args[0] == root:
-            return json.dumps([{'Name': key.split('/')[1]} for key in remote])
+            entries = [key.removeprefix(root + '/').split('/')[0] for key in remote]
+            return json.dumps([{'Name': name} for name in sorted(set(entries))])
         elif allow_missing and args[-1] not in remote:
             return None
         else:

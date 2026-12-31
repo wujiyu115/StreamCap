@@ -3,7 +3,6 @@
 import asyncio
 import hashlib
 import json
-import os
 import re
 import shutil
 import sqlite3
@@ -13,6 +12,7 @@ from pathlib import Path
 
 from ..utils.logger import logger
 from ..utils.utils import clean_name
+from .webdav_storage import StorageError, public_config, rclone_env, read_config
 
 RETRY_DELAYS = (60, 300)
 SCHEMA = '''
@@ -63,10 +63,15 @@ class RcloneQueue:
     source: str
     title_column: str
     manual = False
+    dir_key = 'collection_dir'
 
     def __init__(self, ledger, notify):
         self.ledger = ledger
         self.config = ledger.path.parent / 'rclone-115.conf'
+        try:
+            self.storage = public_config(read_config(self.config))
+        except (OSError, StorageError):
+            self.storage = {}
         self.notify = notify
         self.wake = asyncio.Event()
         self.lock = asyncio.Lock()
@@ -79,7 +84,7 @@ class RcloneQueue:
                                            (self.control_id,)).fetchone())
 
     def ready(self):
-        return self.config.is_file() and bool(shutil.which('rclone'))
+        return bool(self.storage and self.config.is_file() and shutil.which('rclone'))
 
     def start(self):
         if self.control['state'] == 'idle' and (not self.task or self.task.done()):
@@ -138,7 +143,8 @@ class RcloneQueue:
                 row['upload_status'] = 'local'
         return {**summary, **self.control, 'state': state, 'ready': self.ready(), 'stage': self.stage,
                 'current': (self.current['title'] or self.current['id']) if self.current else '',
-                'bytes': self.bytes, 'size': self.size}
+                'bytes': self.bytes, 'size': self.size, 'remote_dir': self.storage.get(self.dir_key, ''),
+                'verify': self.storage.get('verify', True), 'delete_local': self.storage.get('delete_local', False)}
 
     def _next(self):
         with closing(self.ledger.connect()) as db:
@@ -155,14 +161,16 @@ class RcloneQueue:
                         await asyncio.wait_for(self.wake.wait(), delay)
                     continue
                 row = await asyncio.to_thread(self._next)
-                if self.control['state'] != 'idle':
-                    return
                 if not row:
                     if self.manual:
                         return
                     await self.wake.wait()
                     continue
-                self.current = row
+                # Settings writes take both queue locks; never switch targets mid-transfer.
+                async with self.lock:
+                    if self.control['state'] != 'idle':
+                        return
+                    self.current = row
                 reason = ''
                 try:
                     if not self.ready():
@@ -200,20 +208,34 @@ class RcloneQueue:
 
     async def copy_verified(self, path, remote, size, digest):
         self.stage, self.size, self.bytes = 'uploading', size, 0
-        await self.rclone('copyto', str(path), remote, '--ignore-existing', '--use-json-log',
-                          '--stats=1s', '--stats-log-level=NOTICE')
+        await self.rclone('copyto', str(path), remote, '--ignore-existing',
+                          '--use-json-log', '--stats=1s', '--stats-log-level=NOTICE')
         self.stage, self.bytes = 'verifying', 0
-        await self.rclone('cat', remote, digest=digest)
+        if self.storage['verify']:
+            await self.rclone('cat', remote, digest=digest)
+        else:
+            # copyto --immutable can still overwrite a differently sized WebDAV file.
+            stat = await self.rclone('lsjson', '--stat', remote)
+            if not isinstance(stat, dict) or stat.get('Size') != size:
+                raise ArchiveError('verification')
 
     async def rclone(self, *args, digest=None):
-        env = {k: v for k, v in os.environ.items() if k.lower() not in ('http_proxy', 'https_proxy', 'all_proxy')}
+        stat = args[0] == 'lsjson'
         proc = await asyncio.create_subprocess_exec(
             'rclone', '--config', str(self.config), '--retries=1', '--low-level-retries=1',
-            '--contimeout=15s', '--timeout=90s', *args, env=env,
-            stdout=asyncio.subprocess.PIPE if digest else asyncio.subprocess.DEVNULL,
-            stderr=asyncio.subprocess.DEVNULL if digest else asyncio.subprocess.PIPE,
+            '--contimeout=15s', '--timeout=90s', *args, env=rclone_env(),
+            stdout=asyncio.subprocess.PIPE if digest or stat else asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL if digest or stat else asyncio.subprocess.PIPE,
         )
         try:
+            if stat:
+                output, _ = await proc.communicate()
+                if proc.returncode:
+                    raise ArchiveError('verification')
+                try:
+                    return json.loads(output)
+                except ValueError:
+                    raise ArchiveError('verification') from None
             if digest:
                 sha = hashlib.sha256()
                 while chunk := await proc.stdout.read(256 * 1024):
@@ -247,7 +269,7 @@ class CollectionUploads(RcloneQueue):
     async def archive(self, row):
         folder = Path(row['folder'])
         files = json.loads(row['manifest'])
-        remote = f"115:抖音收藏/{author_folder(row['author'])}/{row['id']}"
+        remote = f"115:{self.storage[self.dir_key]}/{author_folder(row['author'])}/{row['id']}"
         if (folder.is_symlink() or folder.parent.is_symlink() or folder.name != row['id']
                 or not row['id'].isdecimal() or not files):
             raise ArchiveError('local')
@@ -259,8 +281,12 @@ class CollectionUploads(RcloneQueue):
                 await asyncio.to_thread(check_local, path, size, digest)
                 await self.copy_verified(path, f'{remote}/{name}', size, digest)
         # Persist the receipt before unlinking. A restart during cleanup must not require the missing sources.
+        if not self.storage['verify']:
+            return
         if not row['verified']:
             await asyncio.to_thread(self._verified, row['id'])
+        if not self.storage['delete_local']:
+            return
         self.stage = 'cleanup'
         await asyncio.to_thread(self._cleanup, folder, files)
 

@@ -26,6 +26,7 @@ SCHEMA = '''
 
 class LiveUploads(RcloneQueue):
     manual = True
+    dir_key = 'live_dir'
     control_id = 2
     table = 'live_uploads'
     source = 'live_uploads u'
@@ -155,8 +156,12 @@ class LiveUploads(RcloneQueue):
         self.size = row['size']
         if not digest:
             digest = await asyncio.to_thread(file_digest, path)
-            await self.copy_verified(path, f"115:抖音直播/{row['id']}", row['size'], digest)
-            await asyncio.to_thread(self._receipt, row['id'], digest)
+            remote = f"115:{self.storage[self.dir_key]}/{row['id']}"
+            await self.copy_verified(path, remote, row['size'], digest)
+            if self.storage['delete_local']:
+                await asyncio.to_thread(self._receipt, row['id'], digest)
+        if not self.storage['delete_local']:
+            return
         self.stage = 'cleanup'
         await asyncio.to_thread(check_local, path, row['size'], digest)
         await asyncio.to_thread(self._check, row, path)

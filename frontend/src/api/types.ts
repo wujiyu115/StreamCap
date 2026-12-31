@@ -242,6 +242,30 @@ export interface SettingsResetResult {
     user_overrides: Record<string, unknown>
 }
 
+export interface StorageSettings {
+    url: string
+    username: string
+    has_password: boolean
+    /** 相对 WebDAV 根目录，不含 115: 前缀 */
+    collection_dir: string
+    live_dir: string
+    verify: boolean
+    delete_local: boolean
+    version: string
+}
+
+/** PUT /api/settings/storage 与 POST /api/settings/storage/test 共用；password 为空表示保留已存密码 */
+export interface StorageSettingsInput {
+    url: string
+    username: string
+    password: string
+    collection_dir: string
+    live_dir: string
+    verify: boolean
+    delete_local: boolean
+    version: string
+}
+
 export interface BilibiliLoginState {
     state: "idle" | "starting" | "waiting" | "scanned" | "confirmed" | "failed" | "cancelled" | "timeout"
     qrcode: string | null
@@ -349,6 +373,10 @@ export interface CollectionUpload {
     size: number
     stage: "" | "uploading" | "verifying" | "cleanup"
     queue: Array<{ id: string; title: string }>
+    /** 旧后端无这些字段，按原默认值回退（抖音收藏 / 抖音直播，校验+清理本地） */
+    remote_dir?: string
+    verify?: boolean
+    delete_local?: boolean
 }
 
 export interface LiveUpload extends Omit<CollectionUpload, "state" | "reason"> {

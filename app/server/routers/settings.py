@@ -1,7 +1,13 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException
+import asyncio
+import subprocess
+from contextlib import closing
 
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import ValidationError
+
+from ...core import webdav_storage as storage
 from ...utils.logger import logger
 from .. import error_codes as errors
 from ..deps import get_current_user, get_services
@@ -104,6 +110,61 @@ def _apply_side_effects(services, sc, old_language, old_save_path) -> None:
         services.language_manager.load()
     if sc.user_config.get("live_save_path") != old_save_path:
         logger.info(f"Video save path changed to: {sc.user_config.get('live_save_path')}")
+
+
+async def _storage_call(func, *args):
+    try:
+        return await asyncio.to_thread(func, *args)
+    except storage.StorageError as exc:
+        code = str(exc)
+        status = 409 if code in ('settingsVersionMismatch', 'storageBusy') else 400
+        if code == 'storageUnavailable':
+            status = 503
+        raise HTTPException(status, detail=f'err.{code}') from None
+    except (OSError, subprocess.TimeoutExpired):
+        raise HTTPException(503, detail='err.storageUnavailable') from None
+
+
+async def _storage_body(request: Request):
+    # FastAPI's default 422 response echoes invalid inputs, including passwords.
+    try:
+        return storage.StorageUpdate.model_validate_json(await request.body())
+    except ValidationError:
+        raise HTTPException(400, detail='err.storageInvalid') from None
+
+
+@router.get('/storage')
+async def storage_settings(user: str = Depends(get_current_user), services=Depends(get_services)):
+    path = services.collections.uploads.config
+    return await _storage_call(lambda: storage.public_config(storage.read_config(path)))
+
+
+@router.post('/storage/test')
+async def probe_storage(request: Request, user: str = Depends(get_current_user), services=Depends(get_services)):
+    await _storage_call(storage.probe, services.collections.uploads.config, await _storage_body(request))
+    return {'ok': True}
+
+
+@router.put('/storage')
+async def update_storage(request: Request, user: str = Depends(get_current_user), services=Depends(get_services)):
+    body = await _storage_body(request)
+    collections, live = services.collections.uploads, services.live_uploads
+
+    def save():
+        # A persisted receipt must finish cleanup against its original target.
+        with closing(collections.ledger.connect()) as db:
+            if db.execute('''SELECT 1 FROM collection_uploads WHERE verified=1 AND uploaded=0
+                             UNION ALL SELECT 1 FROM live_uploads WHERE digest IS NOT NULL AND uploaded=0
+                             LIMIT 1''').fetchone():
+                raise storage.StorageError('storageBusy')
+        return storage.save(collections.config, body)
+
+    async with collections.lock, live.lock:
+        if collections.current or live.current or live.scanning:
+            raise HTTPException(409, detail='err.storageBusy')
+        result = await _storage_call(save)
+        collections.storage = live.storage = result
+        return result
 
 
 @router.get("/cookies")

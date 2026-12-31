@@ -8,6 +8,7 @@ import type {
     SettingsData,
     SettingsResetResult,
     SettingsWriteResult,
+    StorageSettingsInput,
     UploadJob,
 } from "@/api/types"
 import { BilibiliLoginDialog } from "@/components/bilibili-login-dialog"
@@ -39,6 +40,7 @@ export default function SettingsPage() {
                 <TabsTrigger value="recording">录制设置</TabsTrigger>
                 <TabsTrigger value="pose">人体识别</TabsTrigger>
                 <TabsTrigger value="uploads">{t("settings.uploads")}</TabsTrigger>
+                <TabsTrigger value="storage">{t("settings.storage")}</TabsTrigger>
                 <TabsTrigger value="push">推送设置</TabsTrigger>
                 <TabsTrigger value="cookies">Cookies</TabsTrigger>
                 <TabsTrigger value="accounts">账号设置</TabsTrigger>
@@ -52,6 +54,9 @@ export default function SettingsPage() {
             </TabsContent>
             <TabsContent value="uploads">
                 <UploadSettings />
+            </TabsContent>
+            <TabsContent value="storage">
+                <StorageSettingsTab />
             </TabsContent>
             <TabsContent value="push">
                 <PushSettings />
@@ -1536,6 +1541,196 @@ function CookiesTab() {
             />
             <BilibiliLoginDialog open={bilibiliLoginOpen} onOpenChange={setBilibiliLoginOpen} />
         </div>
+    )
+}
+
+function StorageSettingsTab() {
+    const { t } = useI18n()
+    const queryClient = useQueryClient()
+    const query = useQuery({ queryKey: ["storage-settings"], queryFn: settingsApi.storage })
+    const [form, setForm] = useState<StorageSettingsInput>({
+        url: "",
+        username: "",
+        password: "",
+        collection_dir: "",
+        live_dir: "",
+        verify: true,
+        delete_local: true,
+        version: "",
+    })
+
+    useEffect(() => {
+        if (!query.data) return
+        setForm({
+            url: query.data.url,
+            username: query.data.username,
+            password: "",
+            collection_dir: query.data.collection_dir,
+            live_dir: query.data.live_dir,
+            verify: query.data.verify,
+            delete_local: query.data.delete_local,
+            version: query.data.version,
+        })
+    }, [query.data])
+
+    const save = useMutation({
+        mutationFn: settingsApi.updateStorage,
+        onSuccess: (saved) => {
+            queryClient.setQueryData(["storage-settings"], saved)
+            toast.success(t("settings.saved"))
+        },
+        onError: (error) => toast.error(translateError(error.message)),
+    })
+    const test = useMutation({
+        mutationFn: settingsApi.testStorage,
+        onSuccess: () => toast.success(t("settings.storageTestOk")),
+        onError: (error) => toast.error(translateError(error.message)),
+    })
+
+    if (query.isLoading) {
+        return (
+            <div className="flex justify-center py-20">
+                <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
+            </div>
+        )
+    }
+    if (query.error) {
+        return (
+            <p role="alert" className="break-words text-sm text-destructive">
+                {translateError(query.error.message)}
+            </p>
+        )
+    }
+
+    const hasPassword = query.data?.has_password ?? false
+    const credentialsChanged =
+        !!query.data &&
+        (form.url.trim() !== query.data.url || form.username.trim() !== query.data.username)
+    const passwordRequired = (!hasPassword || credentialsChanged) && form.password === ""
+    const busy = save.isPending || test.isPending
+    const set = <K extends keyof StorageSettingsInput>(key: K, value: StorageSettingsInput[K]) =>
+        setForm((f) => ({ ...f, [key]: value }))
+
+    return (
+        <fieldset disabled={busy} className="min-w-0 space-y-4">
+            <div className="space-y-4 rounded-lg border bg-card p-4">
+                <h3 className="font-semibold">{t("settings.storageAccount")}</h3>
+                <div className="grid grid-cols-1 gap-x-6 gap-y-4 md:grid-cols-3">
+                    <div className="flex flex-col gap-1.5">
+                        <Label htmlFor="storage-url">{t("settings.storageUrl")}</Label>
+                        <Input
+                            id="storage-url"
+                            value={form.url}
+                            onChange={(e) => set("url", e.target.value)}
+                            placeholder="https://dav.example.com/dav/"
+                        />
+                    </div>
+                    <div className="flex flex-col gap-1.5">
+                        <Label htmlFor="storage-username">{t("settings.storageUsername")}</Label>
+                        <Input
+                            id="storage-username"
+                            value={form.username}
+                            onChange={(e) => set("username", e.target.value)}
+                        />
+                    </div>
+                    <div className="flex flex-col gap-1.5">
+                        <Label htmlFor="storage-password">{t("settings.storagePassword")}</Label>
+                        <Input
+                            id="storage-password"
+                            type="password"
+                            autoComplete="new-password"
+                            value={form.password}
+                            onChange={(e) => set("password", e.target.value)}
+                            placeholder={hasPassword ? t("settings.storagePasswordKeep") : ""}
+                        />
+                    </div>
+                </div>
+                {hasPassword && !credentialsChanged && (
+                    <p className="text-xs text-muted-foreground">{t("settings.storagePasswordSaved")}</p>
+                )}
+                {passwordRequired && (
+                    <p role="alert" className="text-sm text-destructive">
+                        {t("err.storagePasswordRequired")}
+                    </p>
+                )}
+            </div>
+
+            <div className="space-y-4 rounded-lg border bg-card p-4">
+                <h3 className="font-semibold">{t("settings.storageDirs")}</h3>
+                <div className="grid grid-cols-1 gap-x-6 gap-y-4 md:grid-cols-2">
+                    <div className="flex flex-col gap-1.5">
+                        <Label htmlFor="storage-collection-dir">{t("settings.storageCollectionDir")}</Label>
+                        <Input
+                            id="storage-collection-dir"
+                            value={form.collection_dir}
+                            onChange={(e) => set("collection_dir", e.target.value)}
+                            placeholder="抖音收藏"
+                        />
+                    </div>
+                    <div className="flex flex-col gap-1.5">
+                        <Label htmlFor="storage-live-dir">{t("settings.storageLiveDir")}</Label>
+                        <Input
+                            id="storage-live-dir"
+                            value={form.live_dir}
+                            onChange={(e) => set("live_dir", e.target.value)}
+                            placeholder="抖音直播"
+                        />
+                    </div>
+                </div>
+                <p className="text-xs text-muted-foreground">{t("settings.storageDirHint")}</p>
+                <p className="text-xs text-muted-foreground">{t("settings.storageTestHint")}</p>
+            </div>
+
+            <div className="space-y-4 rounded-lg border bg-card p-4">
+                <h3 className="font-semibold">{t("settings.storagePolicy")}</h3>
+                <div className="flex items-center justify-between gap-3">
+                    <Label htmlFor="storage-verify" className="font-normal">
+                        {t("settings.storageVerify")}
+                    </Label>
+                    <Switch
+                        id="storage-verify"
+                        checked={form.verify}
+                        onCheckedChange={(v) =>
+                            setForm((f) => ({ ...f, verify: v, delete_local: v ? f.delete_local : false }))
+                        }
+                    />
+                </div>
+                <div className="flex items-center justify-between gap-3">
+                    <Label htmlFor="storage-delete-local" className="font-normal">
+                        {t("settings.storageDeleteLocal")}
+                    </Label>
+                    <Switch
+                        id="storage-delete-local"
+                        checked={form.delete_local}
+                        disabled={!form.verify}
+                        onCheckedChange={(v) => set("delete_local", v)}
+                    />
+                </div>
+                {!form.verify && (
+                    <p className="text-xs text-muted-foreground">{t("settings.storageVerifyOffHint")}</p>
+                )}
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+                <Button
+                    id="storage-test"
+                    variant="outline"
+                    disabled={busy || passwordRequired}
+                    onClick={() => test.mutate(form)}
+                >
+                    {test.isPending && <Loader2 className="h-4 w-4 animate-spin" />}
+                    {t("settings.storageTest")}
+                </Button>
+                <Button
+                    id="storage-save"
+                    disabled={busy || passwordRequired}
+                    onClick={() => save.mutate(form)}
+                >
+                    {save.isPending && <Loader2 className="h-4 w-4 animate-spin" />}
+                    {t("common.save")}
+                </Button>
+            </div>
+        </fieldset>
     )
 }
 

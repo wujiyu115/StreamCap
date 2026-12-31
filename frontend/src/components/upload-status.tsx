@@ -6,6 +6,23 @@ import { Progress } from "@/components/ui/progress"
 import { formatDateTime, useI18n } from "@/i18n"
 import { fmtBytes } from "@/lib/utils"
 
+/** 旧后端响应没有 remote_dir/verify/delete_local，按原行为（回读校验后清理本地）回退 */
+export function uploadPolicy(
+    upload: Pick<CollectionUpload, "remote_dir" | "verify" | "delete_local">,
+    defaultDir: string,
+) {
+    const verify = upload.verify ?? true
+    const deleteLocal = verify && (upload.delete_local ?? true)
+    return {
+        dir: (upload.remote_dir ?? defaultDir).replace(/^115:/, "").replace(/\/+$/, ""),
+        cleanup: deleteLocal
+            ? "collections.upload.cleanup.verifyDelete"
+            : verify
+                ? "collections.upload.cleanup.verifyKeep"
+                : "collections.upload.cleanup.noVerify",
+    }
+}
+
 interface UploadStatusProps {
     upload: CollectionUpload | LiveUpload
     title?: string

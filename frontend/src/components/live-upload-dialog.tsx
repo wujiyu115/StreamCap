@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react"
 import { mediaApi } from "@/api"
 import type { LiveUpload } from "@/api/types"
 import { useConfirm } from "@/components/confirm-dialog"
-import { UploadStatus } from "@/components/upload-status"
+import { UploadStatus, uploadPolicy } from "@/components/upload-status"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
 import { Skeleton } from "@/components/ui/skeleton"
@@ -17,7 +17,7 @@ function isActive(upload?: LiveUpload) {
 }
 
 export function LiveUploadDialog({ onFilesChanged }: { onFilesChanged: () => void }) {
-    const { t } = useI18n()
+    const { t, tf } = useI18n()
     const confirm = useConfirm()
     const [open, setOpen] = useState(false)
     const query = useQuery({
@@ -46,8 +46,12 @@ export function LiveUploadDialog({ onFilesChanged }: { onFilesChanged: () => voi
     const runLabel = t(paused ? "media.liveUploadRunAgain" : "media.liveUploadRunOnce")
 
     async function runOnce() {
+        const policy = uploadPolicy(data ?? {}, "抖音直播")
         const ok = await confirm({
-            description: [paused && t("media.liveUploadReplaceConfirm"), t("media.liveUploadConfirm")].filter(Boolean).join(" "),
+            description: [
+                paused && t("media.liveUploadReplaceConfirm"),
+                tf("media.liveUploadConfirm", { dir: policy.dir, cleanup: t(policy.cleanup) }),
+            ].filter(Boolean).join(" "),
             confirmText: runLabel,
             destructive: true,
         })

@@ -61,12 +61,16 @@ async function request<T>(path: string, options: RequestInit = {}, timeoutMs = D
 
 export const api = {
     get: <T>(path: string) => request<T>(path),
-    post: <T>(path: string, body?: unknown, signal?: AbortSignal) =>
-        request<T>(path, {
-            method: "POST",
-            body: body === undefined ? undefined : JSON.stringify(body),
-            signal,
-        }),
+    post: <T>(path: string, body?: unknown, signal?: AbortSignal, timeoutMs?: number) =>
+        request<T>(
+            path,
+            {
+                method: "POST",
+                body: body === undefined ? undefined : JSON.stringify(body),
+                signal,
+            },
+            timeoutMs,
+        ),
     put: <T>(path: string, body: unknown) =>
         request<T>(path, { method: "PUT", body: JSON.stringify(body) }),
     del: <T>(path: string, search: Record<string, string> = {}) => {

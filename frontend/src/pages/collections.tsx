@@ -6,7 +6,7 @@ import { douyinApi } from "@/api"
 import type { CollectionMode } from "@/api/types"
 import { useConfirm } from "@/components/confirm-dialog"
 import { Badge } from "@/components/ui/badge"
-import { UploadStatus } from "@/components/upload-status"
+import { UploadStatus, uploadPolicy } from "@/components/upload-status"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
 import { Progress } from "@/components/ui/progress"
@@ -72,8 +72,12 @@ export default function CollectionsPage() {
     }
 
     async function enableUpload() {
+        const policy = uploadPolicy(data?.upload ?? {}, "抖音收藏")
         const ok = await confirm({
-            description: t("collections.upload.enableConfirm"),
+            description: tf("collections.upload.enableConfirm", {
+                dir: policy.dir,
+                cleanup: t(policy.cleanup),
+            }),
             confirmText: t("collections.upload.enable"),
         })
         if (ok) uploadAction.mutate("enable")
