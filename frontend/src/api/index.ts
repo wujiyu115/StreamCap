@@ -108,6 +108,8 @@ export const systemApi = {
 export const douyinApi = {
     collections: (offset: number, limit: number) =>
         api.get<import("./types").DouyinCollections>(`/douyin/collections?offset=${offset}&limit=${limit}`),
+    collectionSchedule: (body: { enabled: boolean; interval_minutes: number }) =>
+        api.put<{ ok: true }>("/douyin/collections/schedule", body),
     collectionAction: (action: import("./types").CollectionMode | "pause" | "resume") =>
         api.post<{ ok: true }>(`/douyin/collections/${action}`),
     collectionUploadAction: (action: "enable" | "pause" | "resume") =>

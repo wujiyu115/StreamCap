@@ -2,7 +2,7 @@
 
 import asyncio
 import json
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from urllib.parse import urlencode, urlsplit
 
 from ..upload.providers.douyin import has_login_cookie, parse_cookie_string
@@ -84,8 +84,10 @@ async def collection_pages(cookie, proxy):
                         async with page.expect_response(
                             lambda r: urlsplit(r.url).path == COLLECTION_PATH, timeout=60000
                         ) as response:
-                            await page.goto('https://www.douyin.com/user/self?showTab=favorite_collection',
-                                            wait_until='domcontentloaded', timeout=60000)
+                            landing = await page.goto('https://www.douyin.com/user/self?showTab=favorite_collection',
+                                                      wait_until='domcontentloaded', timeout=60000)
+                            if landing and landing.status in (401, 403, 429, 444):
+                                check_status(landing.status)
                         response = await response.value
                         check_status(response.status)
                         parsed = parse_page(response.status, await response.text(), '0')
@@ -106,6 +108,11 @@ async def collection_pages(cookie, proxy):
                     try:
                         return await fetch(cursor)
                     except Error as exc:
+                        # A challenge can prevent the collection request from firing at all.
+                        with suppress(Error):
+                            if await page.locator('#captcha_container:visible, #uc-second-verify:visible, '
+                                                  ':text("请完成下列验证后继续"):visible').first.is_visible():
+                                raise CollectionPausedError('rate_limited') from None
                         raise CollectionPausedError('network', type(exc).__name__) from None
 
                 yield fetch_page

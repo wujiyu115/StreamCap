@@ -386,6 +386,7 @@ export interface LiveUpload extends Omit<CollectionUpload, "state" | "reason"> {
 }
 
 export interface DouyinCollections {
+    schedule: { enabled: boolean; interval_minutes: number; next_at: number }
     state: "idle" | "running" | "pausing" | "paused" | "completed"
     mode: CollectionMode
     reason: "" | "login_required" | "rate_limited" | "network" | "storage" | "invalid_response"

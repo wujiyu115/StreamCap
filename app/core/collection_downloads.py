@@ -15,6 +15,7 @@ from ..utils.logger import logger
 from .collection_uploads import SCHEMA, CollectionUploads, author_folder, manifest_for
 from .platforms.douyin_collections import CollectionPausedError, check_status, collection_pages, media_urls
 from .platforms.douyin_login import REAL_UA
+from .platforms.room_validity import resolve_platform_proxy
 
 RETRY_DELAYS = (10, 30, 60)
 
@@ -44,6 +45,7 @@ class Ledger:
             db.executescript(SCHEMA + '''
                 CREATE TABLE IF NOT EXISTS job (id INTEGER PRIMARY KEY, data TEXT);
                 CREATE TABLE IF NOT EXISTS baseline (owner TEXT PRIMARY KEY, head TEXT);
+                CREATE TABLE IF NOT EXISTS collection_schedule (id INTEGER PRIMARY KEY, data TEXT);
                 CREATE TABLE IF NOT EXISTS parts (id TEXT, part INTEGER, PRIMARY KEY(id, part));
                 CREATE TABLE IF NOT EXISTS history (id TEXT PRIMARY KEY, title TEXT, author TEXT,
                     kind TEXT, files INTEGER, completed_at INTEGER);
@@ -68,6 +70,15 @@ class Ledger:
             if job['state'] == 'completed' and not job['failed'] and job['head']:
                 db.execute('INSERT OR REPLACE INTO baseline VALUES (?,?)', (job['owner'], job['head']))
             db.execute('INSERT OR REPLACE INTO job VALUES (1,?)', (json.dumps(job),))
+
+    def load_schedule(self):
+        with closing(self.connect()) as db:
+            row = db.execute('SELECT data FROM collection_schedule WHERE id=1').fetchone()
+            return json.loads(row[0]) if row else {'enabled': False, 'interval_minutes': 60, 'configured_at': 0}
+
+    def save_schedule(self, schedule):
+        with closing(self.connect()) as db, db:
+            db.execute('INSERT OR REPLACE INTO collection_schedule VALUES (1,?)', (json.dumps(schedule),))
 
     def baseline(self, owner):
         with closing(self.connect()) as db:
@@ -150,6 +161,51 @@ class CollectionDownloads:
         self.task = None
         self.stop = asyncio.Event()
         self.last_request = 0
+        self.schedule = self.ledger.load_schedule()
+        self._schedule_lock = asyncio.Lock()
+        self._services = None
+        self._timer = None
+
+    def start_schedule(self, services):
+        self._services = services
+        self._arm_timer()
+
+    async def set_schedule(self, enabled, interval_minutes):
+        async with self._schedule_lock:
+            schedule = {'enabled': enabled, 'interval_minutes': interval_minutes, 'configured_at': int(time.time())}
+            try:
+                await asyncio.to_thread(self.ledger.save_schedule, schedule)
+                self.schedule = schedule
+            finally:
+                self._arm_timer()
+
+    def next_at(self):
+        if not self.schedule['enabled'] or self.job['state'] in ('running', 'pausing'):
+            return 0
+        # Only retry a network pause from an automatic run. Never replace a user's checkpoint.
+        if self.job['state'] == 'paused' and not (self.job.get('automatic') and self.job['reason'] == 'network'):
+            return 0
+        since = max(self.schedule['configured_at'], self.job.get('finished_at', 0))
+        return since + self.schedule['interval_minutes'] * 60
+
+    def _arm_timer(self):
+        if self._timer:
+            self._timer.cancel()
+            self._timer = None
+        due = self.next_at()
+        if self._services and due and not (self.task and not self.task.done()):
+            self._timer = asyncio.get_running_loop().call_later(max(0, due - time.time()), self._auto_start)
+
+    def _auto_start(self):
+        self._timer = None
+        services = self._services
+        if not services or not self.next_at() or self._schedule_lock.locked():
+            return
+        settings = services.settings_config
+        cookie = (settings.get_cookies_value('douyin') or '').strip()
+        proxy = resolve_platform_proxy(settings.user_config, 'douyin')
+        action = 'resume' if self.job['state'] == 'paused' else 'incremental'
+        self.action(action, services, cookie, proxy, automatic=True)
 
     async def notify_pause(self, reason, upload=False, live=False):
         config = self.settings.user_config if self.settings else {}
@@ -176,12 +232,15 @@ class CollectionDownloads:
     async def status(self, offset, limit):
         history = await asyncio.to_thread(self.ledger.history, offset, limit)
         upload = await self.uploads.status(history['history'])
-        private = ('owner', 'head', 'seen', 'cursor', 'failure_streak')
-        return {**{k: v for k, v in self.job.items() if k not in private}, **history, 'upload': upload}
+        private = ('owner', 'head', 'seen', 'cursor', 'failure_streak', 'finished_at', 'automatic')
+        schedule = {'enabled': self.schedule['enabled'], 'interval_minutes': self.schedule['interval_minutes'],
+                    'next_at': self.next_at()}
+        return {**{k: v for k, v in self.job.items() if k not in private}, **history, 'upload': upload,
+                'schedule': schedule}
 
-    def action(self, action, services, cookie, proxy):
+    def action(self, action, services, cookie, proxy, *, automatic=False):
         if self.task and not self.task.done():
-            if action != 'pause':
+            if action != 'pause' or self.job['state'] != 'running':
                 return False
             self.job['state'] = 'pausing'
             self.stop.set()
@@ -192,12 +251,16 @@ class CollectionDownloads:
             return False
         if action != 'resume':
             self.job = new_job(action)
-        self.job.update(state='running', reason='', current='', bytes=0, size=0, part=0, parts=0)
+        self.job.update(state='running', reason='', current='', bytes=0, size=0, part=0, parts=0, automatic=automatic)
         self.stop.clear()
         self.task = asyncio.create_task(self.run(services, cookie, proxy))
+        self._arm_timer()
+        self.task.add_done_callback(lambda _: self._arm_timer())
         return True
 
     async def shutdown(self):
+        self._services = None
+        self._arm_timer()
         await self.uploads.shutdown()
         if self.task and not self.task.done():
             self.task.cancel()
@@ -236,12 +299,12 @@ class CollectionDownloads:
 
     async def run(self, services, cookie, proxy):
         job = self.job
-        root = Path(services.settings_config.get_video_save_path()) / '抖音收藏'
         headers = {'User-Agent': REAL_UA, 'Referer': 'https://www.douyin.com/'}
         reason = 'interrupted'
         stop_at = ''
         baseline_loaded = False
         try:
+            root = Path(services.settings_config.get_video_save_path()) / '抖音收藏'
             await asyncio.to_thread(self.ledger.save, dict(job))
             async with collection_pages(cookie, proxy) as fetch, httpx.AsyncClient(
                 headers=headers, timeout=45, follow_redirects=True, proxy=proxy or None
@@ -280,6 +343,8 @@ class CollectionDownloads:
                         break
                     job.update(cursor=cursor, seen=[], pages=job['pages'] + 1)
                     await asyncio.to_thread(self.ledger.save, dict(job))
+            if self.stop.is_set():
+                raise CollectionPausedError('manual')
             job.update(state='completed', pages=job['pages'] + 1, current='', reason='')
             reason = ''
         except CollectionPausedError as exc:
@@ -291,6 +356,9 @@ class CollectionDownloads:
             logger.error(f'Collection sync stopped: {type(exc).__name__}')
             reason = 'invalid_response'
         finally:
+            job['finished_at'] = int(time.time())
+            if self.stop.is_set() and reason == 'network':
+                reason = 'manual'
             if reason:
                 job.update(state='paused', reason=reason)
             try:
@@ -299,7 +367,8 @@ class CollectionDownloads:
                 job.update(state='paused', reason='storage')
                 reason = 'storage'
             if reason in ('rate_limited', 'network', 'login_required', 'invalid_response', 'storage'):
-                await self.notify_pause(reason)
+                if not self.next_at():
+                    await self.notify_pause(reason)
 
     async def process_page(self, client, root, items, stop_at=''):
         job = self.job

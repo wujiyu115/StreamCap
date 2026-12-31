@@ -26,7 +26,7 @@ from ...core.platforms.room_validity import resolve_platform_proxy
 from ...utils.logger import logger
 from .. import error_codes as errors
 from ..deps import get_current_user, get_services
-from ..schemas import DouyinFollowRequest, DouyinUnfollowRequest
+from ..schemas import CollectionScheduleUpdate, DouyinFollowRequest, DouyinUnfollowRequest
 
 router = APIRouter(prefix="/api/douyin", tags=["douyin"])
 
@@ -113,6 +113,18 @@ async def collections_status(
     services=Depends(get_services),
 ):
     return await services.collections.status(offset, limit)
+
+
+@router.put("/collections/schedule")
+async def collections_schedule(
+    body: CollectionScheduleUpdate,
+    user: str = Depends(get_current_user),
+    services=Depends(get_services),
+):
+    if body.enabled:
+        _douyin_context(services)
+    await services.collections.set_schedule(body.enabled, body.interval_minutes)
+    return {"ok": True}
 
 
 @router.post("/collections/{action}")

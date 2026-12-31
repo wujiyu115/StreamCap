@@ -122,6 +122,11 @@ class PoseTaskSubmitRequest(BaseModel):
     overrides: dict | None = None
 
 
+class CollectionScheduleUpdate(BaseModel):
+    enabled: bool = Field(strict=True)
+    interval_minutes: int = Field(strict=True, ge=5, le=10080)
+
+
 class DouyinFollowRequest(BaseModel):
     """关注（推荐直播卡片上的按钮）：``sec_uid`` 必填，昵称只用于提示文案。"""
 

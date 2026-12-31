@@ -13,6 +13,7 @@ class FakeCollections:
     def __init__(self, result):
         self.calls = []
         self.result = result
+        self.set_schedule = AsyncMock()
         self.uploads = SimpleNamespace(action=AsyncMock(return_value=result))
 
     async def status(self, offset, limit):
@@ -50,6 +51,20 @@ def test_115_controls_do_not_require_douyin_login():
     assert client.post('/api/douyin/collections/upload/delete').status_code == 422
     client, _ = make_client(result=False)
     assert client.post('/api/douyin/collections/upload/enable').status_code == 409
+
+
+def test_collection_schedule_validation_and_disabling_without_cookie():
+    url = '/api/douyin/collections/schedule'
+    body = {'enabled': True, 'interval_minutes': 60}
+    client, collections = make_client()
+    assert client.put(url, json=body).status_code == 400
+    assert client.put(url, json=dict(body, enabled=False)).status_code == 200
+    collections.set_schedule.assert_awaited_once_with(False, 60)
+    client, collections = make_client(cookie='sessionid=test')
+    for invalid in (4, 10081, 5.5, '10'):
+        assert client.put(url, json=dict(body, interval_minutes=invalid)).status_code == 422
+    assert client.put(url, json=body).status_code == 200
+    collections.set_schedule.assert_awaited_once_with(True, 60)
 
 
 def test_collection_status_and_actions_forward_arguments():

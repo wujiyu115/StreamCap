@@ -60,6 +60,7 @@ def create_app(run_path: str | None = None) -> FastAPI:
         services.live_uploads = LiveUploads(services)
         services.collections.uploads.start()
         services.start_background_loop()
+        services.collections.start_schedule(services)
         logger.info(f"StreamCap server started (run_path={run_path})")
         yield
 

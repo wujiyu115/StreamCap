@@ -9,7 +9,9 @@ import { Badge } from "@/components/ui/badge"
 import { UploadStatus, uploadPolicy } from "@/components/upload-status"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
+import { Input } from "@/components/ui/input"
 import { Progress } from "@/components/ui/progress"
+import { Switch } from "@/components/ui/switch"
 import { Skeleton } from "@/components/ui/skeleton"
 import { formatDateTime, translateError, useI18n } from "@/i18n"
 import { toast } from "@/lib/toast"
@@ -36,7 +38,9 @@ export default function CollectionsPage() {
             data?.upload?.state === "retrying" ||
             (data?.upload?.state === "idle" && data.upload.pending > 0)
                 ? 1500
-                : false,
+                : data?.schedule?.next_at
+                    ? Math.max(1500, Math.min(30000, data.schedule.next_at * 1000 - Date.now() + 500))
+                    : false,
     })
     const action = useMutation({
         mutationFn: douyinApi.collectionAction,
@@ -48,7 +52,20 @@ export default function CollectionsPage() {
         onError: (error) => toast.error(translateError(error.message)),
         onSettled: () => client.invalidateQueries({ queryKey: ["douyin-collections"] }),
     })
+    const [draft, setDraft] = useState<string | null>(null)
+    const updateSchedule = useMutation({
+        mutationFn: douyinApi.collectionSchedule,
+        onError: (error) => toast.error(translateError(error.message)),
+        onSuccess: async () => {
+            await client.invalidateQueries({ queryKey: ["douyin-collections"] })
+            setDraft(null)
+        },
+    })
     const { data, error } = query
+    const schedule = data?.schedule
+    const minutes = Number(draft ?? schedule?.interval_minutes)
+    const valid = Number.isInteger(minutes) && minutes >= 5 && minutes <= 10080
+    const next = schedule?.next_at ? formatDateTime(new Date(schedule.next_at * 1000).toISOString(), lang) : ""
     const paused = data?.state === "paused"
     const busy = action.isPending || query.isPlaceholderData || !!error
     const percent = data && data.size > 0 ? Math.min(100, (data.bytes / data.size) * 100) : null
@@ -143,13 +160,55 @@ export default function CollectionsPage() {
                                     )}
                                 </div>
                             </div>
-                            {data.reason && (
+                            {data.reason && !(data.reason === "network" && next) && (
                                 <p role="status" className="rounded-md bg-muted p-3 text-sm">
                                     {t(`collections.reason.${data.reason}`)}
                                     {data.reason === "login_required" && (
                                         <Link className="ml-2 text-primary underline" to="/settings">{t("following.goSettings")}</Link>
                                     )}
                                 </p>
+                            )}
+                            {schedule && (
+                                <div className="space-y-2 rounded-md border p-3 text-sm">
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                        <label className="flex items-center gap-2 font-medium">
+                                            <Switch
+                                                checked={schedule.enabled}
+                                                disabled={busy || updateSchedule.isPending || (!schedule.enabled && !valid)}
+                                                onCheckedChange={(enabled) => updateSchedule.mutate({
+                                                    enabled, interval_minutes: enabled ? minutes : schedule.interval_minutes,
+                                                })}
+                                            />
+                                            {t("collections.auto")}
+                                        </label>
+                                        <div className="flex flex-wrap items-center gap-2">
+                                            <label htmlFor="auto-interval">{t("collections.interval")}</label>
+                                            <Input
+                                                id="auto-interval" className="h-9 w-24" type="number" inputMode="numeric"
+                                                min={5} max={10080} step={1} value={draft ?? schedule.interval_minutes}
+                                                disabled={busy || updateSchedule.isPending}
+                                                onChange={(e) => setDraft(e.target.value)}
+                                            />
+                                            {draft !== null && minutes !== schedule.interval_minutes && (
+                                                <Button size="sm" variant="outline"
+                                                    disabled={!valid || busy || updateSchedule.isPending}
+                                                    onClick={() => updateSchedule.mutate({
+                                                        enabled: schedule.enabled, interval_minutes: minutes,
+                                                    })}
+                                                >{t("common.save")}</Button>
+                                            )}
+                                        </div>
+                                    </div>
+                                    {!valid && <p role="alert" className="text-destructive">{t("collections.intervalRange")}</p>}
+                                    {schedule.enabled && (
+                                        <p role="status" className={paused ? "text-destructive" : "text-muted-foreground"}>
+                                            {next
+                                                ? tf(paused ? "collections.autoRetry" : "collections.autoNext", { time: next })
+                                                : t(paused ? "collections.autoPaused" : "collections.autoRunning")}
+                                        </p>
+                                    )}
+                                    <p className="text-xs leading-relaxed text-muted-foreground">{t("collections.autoHint")}</p>
+                                </div>
                             )}
                             <dl className="grid grid-cols-3 gap-3 sm:grid-cols-5">
                                 {METRICS.map((key) => (

@@ -182,6 +182,95 @@ def setup(tmp_path, monkeypatch, pages, handler=None, cookie=COOKIE):
     return manager, services(tmp_path), incoming, media
 
 
+def test_auto_incremental_survives_restart_respects_baseline_and_no_overlap(tmp_path, monkeypatch):
+    first, svc, _, _ = setup(tmp_path, monkeypatch, [['101']])
+    assert execute(first, 'full', svc)
+    assert not first.schedule['enabled']
+    run_sync(first.set_schedule(True, 15))
+    manager, svc, _, _ = setup(tmp_path, monkeypatch, [['102', '101']])
+    svc.settings_config.get_cookies_value = lambda _: COOKIE
+    svc.settings_config.user_config = {}
+
+    async def check():
+        manager.start_schedule(svc)
+        status = await manager.status(0, 20)
+        assert status['schedule']['interval_minutes'] == 15
+        assert status['schedule']['next_at'] == manager.schedule['configured_at'] + 900
+        manager._timer.cancel()
+        manager._auto_start()
+        assert not manager.action('incremental', svc, COOKIE, None)
+        assert manager.next_at() == 0
+        await manager.task
+        assert manager.job['mode'] == 'incremental'
+        assert manager.job['downloaded'] == 1
+        assert manager.ledger.baseline('42') == '102'
+        assert manager.next_at() == manager.job['finished_at'] + 900
+        await manager.set_schedule(False, 15)
+        assert manager.next_at() == 0
+        assert manager._timer is None
+        await manager.shutdown()
+
+    run_sync(check())
+    assert not downloads.CollectionDownloads(tmp_path).schedule['enabled']
+
+
+@pytest.mark.parametrize('reason', ['rate_limited', 'login_required', 'manual', 'storage', 'invalid_response'])
+def test_auto_pause_is_sticky_even_after_restart(tmp_path, monkeypatch, reason):
+    manager, svc, _, _ = setup(tmp_path, monkeypatch, [collect.CollectionPausedError(reason)])
+    svc.settings_config.get_cookies_value = lambda _: COOKIE
+    svc.settings_config.user_config = {}
+
+    async def check():
+        await manager.set_schedule(True, 5)
+        manager.schedule['configured_at'] = 0
+        manager.start_schedule(svc)
+        while manager.task is None:
+            await asyncio.sleep(0)
+        await manager.task
+        assert manager.job['reason'] == reason
+        assert manager.next_at() == 0
+        assert manager._timer is None
+        await manager.shutdown()
+        restarted = downloads.CollectionDownloads(tmp_path)
+        restarted.start_schedule(svc)
+        await restarted.set_schedule(True, 10)
+        assert restarted.next_at() == 0
+        assert restarted._timer is None
+        assert restarted.task is None
+        await restarted.shutdown()
+
+    run_sync(asyncio.wait_for(check(), timeout=5))
+    assert manager.requests == ['0']
+
+
+def test_auto_network_resumes_same_cursor_but_never_resumes_manual_task(tmp_path, monkeypatch):
+    failure = collect.CollectionPausedError('network')
+    manager, svc, _, _ = setup(tmp_path, monkeypatch, [['101'], *([failure] * 4), ['102']])
+    svc.settings_config.get_cookies_value = lambda _: COOKIE
+    svc.settings_config.user_config = {}
+
+    async def check():
+        manager.start_schedule(svc)
+        await manager.set_schedule(True, 5)
+        manager._timer.cancel()
+        manager._auto_start()
+        await manager.task
+        assert manager.job['reason'] == 'network'
+        assert manager.delays == [10, 30, 60]
+        assert manager.next_at() == manager.job['finished_at'] + 300
+        manager._timer.cancel()
+        manager._auto_start()
+        await manager.task
+        assert manager.job['state'] == 'completed'
+        assert manager.job['downloaded'] == 2
+        assert manager.requests == ['0'] + ['123'] * 5
+        manager.job.update(state='paused', reason='network', automatic=False)
+        assert manager.next_at() == 0
+        await manager.shutdown()
+
+    run_sync(check())
+
+
 def test_history_survives_deletion_and_incremental_stops_at_baseline(tmp_path, monkeypatch):
     manager, svc, _, _ = setup(tmp_path, monkeypatch, [['101', '201']])
     assert execute(manager, 'full', svc)
@@ -560,6 +649,12 @@ class FakePage:
     def expect_response(self, predicate, timeout):
         return FakeExpectedResponse(self.first)
 
+    def locator(self, selector):
+        return types.SimpleNamespace(first=self)
+
+    async def is_visible(self):
+        return False
+
     async def goto(self, url, **kwargs):
         pass
 
@@ -623,6 +718,27 @@ def test_resume_nonzero_cursor_validates_first_response(monkeypatch, first_body,
         asyncio.run(go())
     assert str(err.value) == reason
     assert page.evaluate_cursors == []
+
+
+def test_visible_challenge_without_collection_response_stops_retries(monkeypatch):
+    browser_page = FakePage(None)
+    patch_async_playwright(monkeypatch, browser_page)
+
+    async def goto(url, **kwargs):
+        raise sys.modules['playwright.async_api'].Error('timeout')
+
+    async def challenge():
+        return True
+
+    browser_page.goto = goto
+    browser_page.is_visible = challenge
+
+    async def go():
+        async with collect.collection_pages(COOKIE, None) as fetch:
+            await fetch('0')
+
+    with pytest.raises(collect.CollectionPausedError, match='rate_limited'):
+        asyncio.run(go())
 
 
 def test_playwright_failure_can_retry_inside_session(monkeypatch):
